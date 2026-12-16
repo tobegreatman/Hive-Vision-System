@@ -50,3 +50,125 @@ stockframe 控制台已启动：http://127.0.0.1:8770/
 stockframe 控制台已启动：http://127.0.0.1:8770/
   界面文件：C:\Users\chenhao\Desktop\Platform-sys\tools\stockframe\web\index.html（已构建）
   Ctrl+C 停止
+[2026-11-05 07:05:10] starting http://127.0.0.1:8770/  root=C:\Users\chenhao\Desktop\Platform-sys\tools\stockframe
+stockframe 控制台已启动：http://127.0.0.1:8770/
+  界面文件：C:\Users\chenhao\Desktop\Platform-sys\tools\stockframe\web\index.html（已构建）
+  Ctrl+C 停止
+[2026-11-05 07:20:46] starting http://127.0.0.1:8770/  root=C:\Users\chenhao\Desktop\Platform-sys\tools\stockframe
+stockframe 控制台已启动：http://127.0.0.1:8770/
+  界面文件：C:\Users\chenhao\Desktop\Platform-sys\tools\stockframe\web\index.html（已构建）
+  Ctrl+C 停止
+[2026-11-05 07:36:52] starting http://127.0.0.1:8770/  root=C:\Users\chenhao\Desktop\Platform-sys\tools\stockframe
+stockframe 控制台已启动：http://127.0.0.1:8770/
+  界面文件：C:\Users\chenhao\Desktop\Platform-sys\tools\stockframe\web\index.html（已构建）
+  Ctrl+C 停止
+[2026-11-05 09:43:36] starting http://127.0.0.1:8770/  root=C:\Users\chenhao\Desktop\Platform-sys\tools\stockframe
+stockframe 控制台已启动：http://127.0.0.1:8770/
+  界面文件：C:\Users\chenhao\Desktop\Platform-sys\tools\stockframe\web\index.html（已构建）
+  Ctrl+C 停止
+[2026-11-06 14:30:08] starting http://127.0.0.1:8770/  root=C:\Users\chenhao\Desktop\Platform-sys\tools\stockframe
+stockframe 控制台已启动：http://127.0.0.1:8770/
+  界面文件：C:\Users\chenhao\Desktop\Platform-sys\tools\stockframe\web\index.html（已构建）
+  Ctrl+C 停止
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 65487)
+Traceback (most recent call last):
+  File "C:\Users\chenhao\.workbuddy\binaries\python\versions\3.13.12\Lib\socketserver.py", line 697, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\chenhao\.workbuddy\binaries\python\versions\3.13.12\Lib\socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\chenhao\.workbuddy\binaries\python\versions\3.13.12\Lib\socketserver.py", line 766, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "C:\Users\chenhao\.workbuddy\binaries\python\versions\3.13.12\Lib\http\server.py", line 449, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "C:\Users\chenhao\.workbuddy\binaries\python\versions\3.13.12\Lib\http\server.py", line 415, in handle_one_request
+    self.raw_requestline = self.rfile.readline(65537)
+                           ~~~~~~~~~~~~~~~~~~~^^^^^^^
+  File "C:\Users\chenhao\.workbuddy\binaries\python\versions\3.13.12\Lib\socket.py", line 723, in readinto
+    return self._sock.recv_into(b)
+           ~~~~~~~~~~~~~~~~~~~~^^^
+ConnectionResetError: [WinError 10054] 远程主机强迫关闭了一个现有的连接。
+----------------------------------------
+[2026-11-11 14:12:58] starting http://127.0.0.1:8770/  root=C:\Users\chenhao\Desktop\Platform-sys\tools\stockframe
+stockframe 控制台已启动：http://127.0.0.1:8770/
+  界面文件：C:\Users\chenhao\Desktop\Platform-sys\tools\stockframe\web\index.html（已构建）
+  Ctrl+C 停止
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 49558)
+Traceback (most recent call last):
+  File "C:\Users\chenhao\.workbuddy\binaries\python\versions\3.13.12\Lib\socketserver.py", line 697, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\chenhao\.workbuddy\binaries\python\versions\3.13.12\Lib\socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\chenhao\.workbuddy\binaries\python\versions\3.13.12\Lib\socketserver.py", line 766, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "C:\Users\chenhao\.workbuddy\binaries\python\versions\3.13.12\Lib\http\server.py", line 449, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "C:\Users\chenhao\.workbuddy\binaries\python\versions\3.13.12\Lib\http\server.py", line 415, in handle_one_request
+    self.raw_requestline = self.rfile.readline(65537)
+                           ~~~~~~~~~~~~~~~~~~~^^^^^^^
+  File "C:\Users\chenhao\.workbuddy\binaries\python\versions\3.13.12\Lib\socket.py", line 723, in readinto
+    return self._sock.recv_into(b)
+           ~~~~~~~~~~~~~~~~~~~~^^^
+ConnectionResetError: [WinError 10054] 远程主机强迫关闭了一个现有的连接。
+----------------------------------------
+[2026-11-11 14:15:30] starting http://127.0.0.1:8770/  root=C:\Users\chenhao\Desktop\Platform-sys\tools\stockframe
+stockframe 控制台已启动：http://127.0.0.1:8770/
+  界面文件：C:\Users\chenhao\Desktop\Platform-sys\tools\stockframe\web\index.html（已构建）
+  Ctrl+C 停止
+[2026-11-11 14:16:47] starting http://127.0.0.1:8772/  root=C:\Users\chenhao\Desktop\Platform-sys\tools\stockframe
+stockframe 控制台已启动：http://127.0.0.1:8772/
+  界面文件：C:\Users\chenhao\Desktop\Platform-sys\tools\stockframe\web\index.html（已构建）
+  Ctrl+C 停止
+[2026-11-11 14:17:00] starting http://127.0.0.1:8772/  root=C:\Users\chenhao\Desktop\Platform-sys\tools\stockframe
+stockframe 控制台已启动：http://127.0.0.1:8772/
+  界面文件：C:\Users\chenhao\Desktop\Platform-sys\tools\stockframe\web\index.html（已构建）
+  Ctrl+C 停止
+[2026-11-11 14:19:29] starting http://127.0.0.1:8770/  root=C:\Users\chenhao\Desktop\Platform-sys\tools\stockframe
+stockframe 控制台已启动：http://127.0.0.1:8770/
+  界面文件：C:\Users\chenhao\Desktop\Platform-sys\tools\stockframe\web\index.html（已构建）
+  Ctrl+C 停止
+[2026-11-11 14:19:59] starting http://127.0.0.1:8770/  root=C:\Users\chenhao\Desktop\Platform-sys\tools\stockframe
+stockframe 控制台已启动：http://127.0.0.1:8770/
+  界面文件：C:\Users\chenhao\Desktop\Platform-sys\tools\stockframe\web\index.html（已构建）
+  Ctrl+C 停止
+[2026-11-12 15:54:37] starting http://127.0.0.1:8770/  root=C:\Users\chenhao\Desktop\Hive-vision\tools\stockframe
+stockframe 控制台已启动：http://127.0.0.1:8770/
+  界面文件：C:\Users\chenhao\Desktop\Hive-vision\tools\stockframe\web\index.html（已构建）
+  Ctrl+C 停止
+[2026-11-12 15:57:37] starting http://127.0.0.1:8770/  root=C:\Users\chenhao\Desktop\Hive-vision\tools\stockframe
+stockframe 控制台已启动：http://127.0.0.1:8770/
+  界面文件：C:\Users\chenhao\Desktop\Hive-vision\tools\stockframe\web\index.html（已构建）
+  Ctrl+C 停止
+[2026-11-15 05:48:53] starting http://127.0.0.1:8770/  root=C:\Users\chenhao\Desktop\Hive-vision\tools\stockframe
+stockframe 控制台已启动：http://127.0.0.1:8770/
+  界面文件：C:\Users\chenhao\Desktop\Hive-vision\tools\stockframe\web\index.html（已构建）
+  Ctrl+C 停止
+[2026-11-18 19:02:19] starting http://127.0.0.1:8770/  root=C:\Users\chenhao\Desktop\Hive-vision\tools\stockframe
+stockframe 控制台已启动：http://127.0.0.1:8770/
+  界面文件：C:\Users\chenhao\Desktop\Hive-vision\tools\stockframe\web\index.html（已构建）
+  Ctrl+C 停止
+[2026-11-20 08:26:52] starting http://127.0.0.1:8770/  root=C:\Users\chenhao\Desktop\Hive-vision\tools\stockframe
+stockframe 控制台已启动：http://127.0.0.1:8770/
+  界面文件：C:\Users\chenhao\Desktop\Hive-vision\tools\stockframe\web\index.html（已构建）
+  Ctrl+C 停止
+[2026-11-22 11:33:56] starting http://127.0.0.1:8770/  root=C:\Users\chenhao\Desktop\Hive-vision\tools\stockframe
+stockframe 控制台已启动：http://127.0.0.1:8770/
+  界面文件：C:\Users\chenhao\Desktop\Hive-vision\tools\stockframe\web\index.html（已构建）
+  Ctrl+C 停止
+[2026-11-29 07:17:38] starting http://127.0.0.1:8770/  root=C:\Users\chenhao\Desktop\Hive-vision\tools\stockframe
+stockframe 控制台已启动：http://127.0.0.1:8770/
+  界面文件：C:\Users\chenhao\Desktop\Hive-vision\tools\stockframe\web\index.html（已构建）
+  Ctrl+C 停止
+[2026-11-30 21:31:05] starting http://127.0.0.1:8770/  root=C:\Users\chenhao\Desktop\Hive-vision\tools\stockframe
+stockframe 控制台已启动：http://127.0.0.1:8770/
+  界面文件：C:\Users\chenhao\Desktop\Hive-vision\tools\stockframe\web\index.html（已构建）
+  Ctrl+C 停止
