@@ -49,10 +49,11 @@ describe('trendColor', () => {
 })
 
 describe('BOARD_LABEL', () => {
-  it('五个板块都有中文名', () => {
+  it('全部板块都有中文名', () => {
     expect(BOARD_LABEL.main).toBe('沪深主板')
     expect(BOARD_LABEL.bse).toBe('北交所')
-    expect(Object.keys(BOARD_LABEL)).toHaveLength(5)
+    expect(BOARD_LABEL.custom).toBe('自定义')
+    expect(Object.keys(BOARD_LABEL)).toHaveLength(6)
   })
 })
 

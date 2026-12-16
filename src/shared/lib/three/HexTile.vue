@@ -108,10 +108,11 @@ const labelLift = computed(() => LABEL_MARGIN + labelHeight.value * 0.34)
 /**
  * 六棱柱的棱线：EdgesGeometry 只保留真实棱边，
  * 不会像 wireframe 那样把三角剖分的对角线也画出来。
+ * 源几何体只用来算棱线，算完立刻释放——它从没上过 GPU，留着只是给 GC 添堵。
  */
-const rimGeometry = new EdgesGeometry(
-  new CylinderGeometry(props.radius, props.radius, THICKNESS, 6, 1),
-)
+const sourceGeometry = new CylinderGeometry(props.radius, props.radius, THICKNESS, 6, 1)
+const rimGeometry = new EdgesGeometry(sourceGeometry)
+sourceGeometry.dispose()
 
 const haloTexture = radialGlowTexture()
 const beamTexture = beamGlowTexture()

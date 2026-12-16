@@ -26,7 +26,6 @@ const selectedId = ref('')
 const hoveredId = ref('')
 const auditOpen = ref(false)
 const rotating = ref(true)
-const progress = ref({ loaded: 0, pages: 5 })
 
 const periods = PERIODS
 const periodMeta = computed(() => PERIODS.find((p) => p.key === period.value) || PERIODS[0])
@@ -48,19 +47,12 @@ async function load({ force = false } = {}) {
   refreshing.value = true
   error.value = ''
   try {
-    const { payload: p, channel: ch, errors } = await loadFeed(period.value, {
-      force,
-      onProgress: (pr) => {
-        progress.value = pr
-      },
-    })
+    const { payload: p, channel: ch, errors } = await loadFeed(period.value, { force })
     payload.value = p
     channel.value = ch
     if (ch === 'snapshot') {
       error.value = '实时通道不可用，已切换离线快照'
       showToast('实时通道不可用 · 正在使用离线快照', 3600)
-    } else if (ch === 'jsonp') {
-      showToast('同源流水线未启动 · 已切换浏览器直连', 2400)
     } else if (errors?.length) {
       error.value = errors[0]
     }
@@ -237,7 +229,7 @@ onBeforeUnmount(() => {
           <div class="loading-ring" />
           <b>正在装配资金势能场</b>
           <p>
-            {{ loading ? `枚举样本 · 分页抓取 ${progress.loaded}/${progress.pages}` : '就绪' }}
+            {{ loading ? '枚举样本 · 拉取申万板块资金流' : '就绪' }}
           </p>
         </div>
       </div>

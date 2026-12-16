@@ -1,8 +1,24 @@
-export function formatNumber(value: number, fractionDigits = 2): string {
-  return new Intl.NumberFormat('zh-CN', {
+/**
+ * `Intl.NumberFormat` 的构造开销远大于格式化本身（每个实例都要初始化 locale 数据）。
+ * 这几个函数落在渲染热路径上——行情贴图每个节点调两次、模板每次重渲染都调，
+ * 所以按小数位数缓存实例，而不是每次 new。
+ */
+const numberFormatters = new Map<number, Intl.NumberFormat>()
+
+function numberFormatter(fractionDigits: number): Intl.NumberFormat {
+  const cached = numberFormatters.get(fractionDigits)
+  if (cached) return cached
+
+  const formatter = new Intl.NumberFormat('zh-CN', {
     minimumFractionDigits: fractionDigits,
     maximumFractionDigits: fractionDigits,
-  }).format(value)
+  })
+  numberFormatters.set(fractionDigits, formatter)
+  return formatter
+}
+
+export function formatNumber(value: number, fractionDigits = 2): string {
+  return numberFormatter(fractionDigits).format(value)
 }
 
 export function formatUptime(ms: number): string {

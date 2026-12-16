@@ -48,10 +48,3 @@ export function disposeObjectTree(root: Object3D | null | undefined): DisposeRep
 
   return report
 }
-
-/** 浏览器丢失 WebGL 上下文（移动端切后台、GPU 重置）时的兜底。 */
-export function releaseRendererContext(canvas: HTMLCanvasElement | null): void {
-  if (!canvas) return
-  const gl = canvas.getContext('webgl2') ?? canvas.getContext('webgl')
-  gl?.getExtension('WEBGL_lose_context')?.loseContext()
-}

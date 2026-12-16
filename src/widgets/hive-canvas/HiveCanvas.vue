@@ -147,7 +147,7 @@ function onPickBoard(board: MarketBoardSummary): void {
 .hive-canvas {
   position: absolute;
   inset: 0;
-  /* 压在暗角遮罩之上：透明画布依旧能透出 CSS 的极光与星尘，
+  /* 压在暗角遮罩之上：透明画布依旧能透出 CSS 的极光底色，
      但 3D 星空和霓虹不会被那层 30%+ 的黑纱再压一遍 */
   z-index: 2;
 }

@@ -18,5 +18,18 @@ export function boardGlow(board: MarketBoardSummary): number {
 /** 板块在蜂巢里的副标题，用于左侧导航条。 */
 export function boardSubtitle(board: MarketBoardSummary): string {
   if (board.count === 0) return '暂无标的'
+  // 指数不是「只」，也不存在涨跌家数这种口径
+  if (board.board === 'index') return `${board.count} 条指数`
   return `${board.count} 只 · 涨 ${board.up} 跌 ${board.down}`
+}
+
+/** 悬停提示：说清「家数」是全市场口径，蜂巢里只铺成交额前列的那部分。 */
+export function boardTooltip(board: MarketBoardSummary): string {
+  if (board.count === 0) return `${board.label}：暂无标的`
+  if (board.board === 'index') return `${board.label}：${board.count} 条指数快照`
+  const sampled =
+    board.sampleCount < board.count
+      ? `蜂巢展示成交额前 ${board.sampleCount} 只`
+      : `蜂巢已铺满全部 ${board.count} 只`
+  return `${board.label}：共 ${board.count} 只，${sampled}`
 }

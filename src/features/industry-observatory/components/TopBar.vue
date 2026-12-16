@@ -15,8 +15,7 @@ const props = defineProps({
 const emit = defineEmits(['update:period', 'refresh', 'audit', 'rotate', 'home'])
 
 const channelLabel = computed(() => ({
-  live: '流水线直连',
-  jsonp: '浏览器直连',
+  live: '服务端代理',
   snapshot: '离线快照',
   cache: '本地缓存',
 }[props.channel] || props.channel))

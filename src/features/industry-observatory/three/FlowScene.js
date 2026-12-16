@@ -16,6 +16,8 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { CSS2DRenderer, CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
 
+import { disposeObjectTree } from '../../../shared/lib/three/dispose'
+
 const IN_COLOR = new THREE.Color('#ff3559')
 const OUT_COLOR = new THREE.Color('#0fdc9b')
 const FLAT_COLOR = new THREE.Color('#5f6b8a')
@@ -175,6 +177,7 @@ export class FlowScene {
     this.time = 0
     this.intro = 0
     this.dim = 0
+    this._disposed = false
 
     this._initRenderer()
     this._initScene()
@@ -185,7 +188,17 @@ export class FlowScene {
     this._initCenter()
     this._initPicking()
 
-    this.clock = new THREE.Clock()
+    // 主循环/批量写入复用同一批临时对象。
+    // 入场动画期间每帧都要为每一根柱子合成矩阵，逐帧 new 会产生可观的 GC 抖动。
+    this._tmpMatrix = new THREE.Matrix4()
+    this._tmpQuat = new THREE.Quaternion()
+    this._tmpPos = new THREE.Vector3()
+    this._tmpScale = new THREE.Vector3()
+    this._tmpAxisY = new THREE.Vector3(0, 1, 0)
+
+    // 只取帧间隔，不取累计时间：THREE.Clock 已在 r18x 标记废弃，
+    // 而 Timer 又是另一份带事件队列的实现，这里用 performance.now() 更直接。
+    this._lastFrameAt = performance.now()
     this._animate = this._animate.bind(this)
     this._raf = requestAnimationFrame(this._animate)
     this._onResize = this._resize.bind(this)
@@ -688,17 +701,18 @@ export class FlowScene {
     const mesh = this.towerMesh
     mesh.count = items.length
     const param = mesh.geometry.getAttribute('aParam')
-    const m = new THREE.Matrix4()
-    const q = new THREE.Quaternion()
-    const pos = new THREE.Vector3()
-    const scale = new THREE.Vector3()
+    const m = this._tmpMatrix
+    const q = this._tmpQuat
+    const pos = this._tmpPos
+    const scale = this._tmpScale
+    const axisY = this._tmpAxisY
 
     items.forEach((it, i) => {
       const grow = it.growth ?? 1
       const w = it.width ?? (it.isL1 ? 0.52 : 0.16)
       pos.set(Math.cos(it.angle) * it.radius, it.y * grow, Math.sin(it.angle) * it.radius)
       scale.set(w, Math.max(0.001, it.height * grow), w)
-      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -it.angle)
+      q.setFromAxisAngle(axisY, -it.angle)
       m.compose(pos, q, scale)
       mesh.setMatrixAt(i, m)
       mesh.setColorAt(i, it.color)
@@ -710,10 +724,13 @@ export class FlowScene {
   }
 
   _buildSectors() {
+    // 从 group 里真正摘掉再释放：只 pop 数组会让旧 mesh 的 parent 仍指向 group，
+    // 对象与它的 GPU 资源都留在了内存里。
     while (this.sectorGroup.children.length) {
-      const c = this.sectorGroup.children.pop()
-      c.geometry?.dispose()
-      c.material?.dispose()
+      const child = this.sectorGroup.children[this.sectorGroup.children.length - 1]
+      this.sectorGroup.remove(child)
+      child.geometry?.dispose()
+      child.material?.dispose()
     }
     const maxAbs = Math.max(...this.groupAngles.map((g) => Math.abs(g.net)), 1)
     this.groupAngles.forEach((g) => {
@@ -801,7 +818,14 @@ export class FlowScene {
       const sign = val >= 0 ? '+' : '−'
       const abs = Math.abs(val)
       const txt = abs >= 1e8 ? `${(abs / 1e8).toFixed(1)}亿` : `${(abs / 1e4).toFixed(0)}万`
-      el.innerHTML = `<span class="nl-name">${it.node.name}</span><span class="nl-val ${val >= 0 ? 'up' : 'down'}">${sign}${txt}</span>`
+      // 板块名来自第三方行情源，必须走 textContent：拼 innerHTML 等于把外部数据当代码执行
+      const nameEl = document.createElement('span')
+      nameEl.className = 'nl-name'
+      nameEl.textContent = it.node.name ?? ''
+      const valEl = document.createElement('span')
+      valEl.className = `nl-val ${val >= 0 ? 'up' : 'down'}`
+      valEl.textContent = `${sign}${txt}`
+      el.append(nameEl, valEl)
       const obj = new CSS2DObject(el)
       const y = it.height + 0.95
       const lr = it.radius + (bandOf.get(it.node.id) ?? 0.8)
@@ -934,8 +958,14 @@ export class FlowScene {
   /* ── 主循环 ───────────────────────────────────────── */
 
   _animate() {
+    // dispose() 之后不能继续排队：_animate 自己会再申请下一帧，
+    // 单纯 cancelAnimationFrame 只取消一次，回调一恢复就把循环重新点着了。
+    if (this._disposed) return
     this._raf = requestAnimationFrame(this._animate)
-    const dt = Math.min(this.clock.getDelta(), 0.05)
+    // 切后台再回来时 now - last 可能是几十秒，钳到 50ms 防止动画瞬间跳完
+    const now = performance.now()
+    const dt = Math.min((now - this._lastFrameAt) / 1000, 0.05)
+    this._lastFrameAt = now
     this.time += dt
 
     // 入场：柱体生长 + 镜头推进
@@ -943,10 +973,11 @@ export class FlowScene {
       this.intro = Math.min(1, this.intro + dt / 1.35)
       const p = easeOutCubic(this.intro)
       let dirty = false
-      const m = new THREE.Matrix4()
-      const q = new THREE.Quaternion()
-      const pos = new THREE.Vector3()
-      const scale = new THREE.Vector3()
+      const m = this._tmpMatrix
+      const q = this._tmpQuat
+      const pos = this._tmpPos
+      const scale = this._tmpScale
+      const axisY = this._tmpAxisY
       this.items.forEach((it, i) => {
         const stagger = clamp((p - (it.node.score?.rank ?? 1) / 900) / 0.75, 0, 1)
         const g = easeOutCubic(stagger)
@@ -955,7 +986,7 @@ export class FlowScene {
         const y = it.direction > 0 ? h / 2 : -h / 2
         pos.set(Math.cos(it.angle) * it.radius, y, Math.sin(it.angle) * it.radius)
         scale.set(w * (0.55 + 0.45 * g), Math.max(0.001, h), w * (0.55 + 0.45 * g))
-        q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -it.angle)
+        q.setFromAxisAngle(axisY, -it.angle)
         m.compose(pos, q, scale)
         this.towerMesh.setMatrixAt(i, m)
         dirty = true
@@ -1027,10 +1058,28 @@ export class FlowScene {
   }
 
   dispose() {
+    if (this._disposed) return
+    this._disposed = true
     cancelAnimationFrame(this._raf)
     window.removeEventListener('resize', this._onResize)
-    this.renderer.dispose()
+
+    // CSS2D 标签是真实 DOM，Three 不会回收
+    this.labelGroup?.traverse((o) => o.element?.remove())
+
+    // 几何体 / 材质 / 贴图必须显式释放，否则切路由时显存只增不减
+    disposeObjectTree(this.scene)
+    this.scene.clear()
+
+    this.controls.dispose?.()
     this.composer.dispose?.()
+
+    // 关键一步：只 dispose() 不会归还 WebGL 上下文。浏览器同时存活的上下文有上限
+    //（通常 8~16 个），反复进出本页会把配额耗光，之后所有 3D 页面都会黑屏。
+    this.renderer.forceContextLoss()
+    this.renderer.dispose()
+
     this.container.innerHTML = ''
+    this.items = []
+    this.labelMap = new Map()
   }
 }

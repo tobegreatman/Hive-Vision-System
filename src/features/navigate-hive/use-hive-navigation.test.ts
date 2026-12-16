@@ -72,13 +72,25 @@ const EASTMONEY = makeNode({
   turnover: 60.2,
 })
 
-const NODES = [CITIC, BYD, EASTMONEY]
+/** 自定义板块成员：board 仍是原生板块，靠 custom 标记归到「自定义」层。 */
+const MOUTAI = makeNode({
+  id: '44444444-4444-4444-8444-444444444444',
+  symbol: '600519',
+  name: '贵州茅台',
+  board: 'main',
+  custom: true,
+  secid: '1.600519',
+  turnover: 67.5,
+})
+
+const NODES = [CITIC, BYD, EASTMONEY, MOUTAI]
 
 function boardSummary(board: MarketBoardSummary['board'], count: number): MarketBoardSummary {
   return {
     board,
     label: board,
     count,
+    sampleCount: count,
     up: count,
     down: 0,
     limitCount: 0,
@@ -92,7 +104,7 @@ function boardSummary(board: MarketBoardSummary['board'], count: number): Market
 beforeEach(() => {
   vi.mocked(api.fetchMarketNodes).mockResolvedValue({ items: NODES, total: NODES.length })
   vi.mocked(api.fetchMarketBoards).mockResolvedValue({
-    items: [boardSummary('main', 2), boardSummary('gem', 1)],
+    items: [boardSummary('main', 2), boardSummary('gem', 1), boardSummary('custom', 1)],
     asOf: NOW,
   })
   vi.mocked(api.fetchMarketOverview).mockResolvedValue({
@@ -175,6 +187,17 @@ describe('useHiveNavigation', () => {
     expect(ctx.store.selectedId).toBe(EASTMONEY.id)
   })
 
+  it('自定义板块里选中成员：不因节点带原生 board 被拽回原生板块', async () => {
+    const ctx = await mountAt(`/board/custom?node=${MOUTAI.id}`)
+    await ctx.store.load()
+    await flushPromises()
+
+    expect(ctx.store.activeBoard).toBe('custom')
+    expect(ctx.router.currentRoute.value.params.board).toBe('custom')
+    expect(ctx.store.selectedId).toBe(MOUTAI.id)
+    expect(ctx.store.activeNodes.map((node) => node.id)).toEqual([MOUTAI.id])
+  })
+
   it('?node 指向已不存在的标的时摘掉参数，不停在死链上', async () => {
     const ctx = await mountAt('/board/main?node=00000000-0000-4000-8000-000000000000')
     await ctx.store.load()
@@ -194,10 +217,15 @@ describe('useHiveNavigation', () => {
     await flushPromises()
     expect(ctx.router.currentRoute.value.query.node).toBe(BYD.id)
     expect(ctx.store.selectedId).toBe(BYD.id)
-    // 成交额顺序：中信证券 → 比亚迪，比亚迪是末位，下一只绕回中信证券
+    // 成交额顺序：中信证券 → 比亚迪 → 贵州茅台（自定义成员仍在原生板块里），比亚迪是第二位
     expect(ctx.store.selectedNeighbors.position).toBe(2)
-    expect(ctx.store.selectedNeighbors.total).toBe(2)
+    expect(ctx.store.selectedNeighbors.total).toBe(3)
 
+    ctx.nav.step(1)
+    await flushPromises()
+    expect(ctx.store.selectedId).toBe(MOUTAI.id)
+
+    // 末位再向下绕回第一只
     ctx.nav.step(1)
     await flushPromises()
     expect(ctx.store.selectedId).toBe(CITIC.id)

@@ -6,14 +6,16 @@ interface Portal {
   index: string
   label: string
   caption: string
-  tone: 'gold' | 'red' | 'green'
+  tone: 'gold' | 'red' | 'green' | 'blue' | 'violet'
 }
 
-/** 功能入口不是菜单栏，而是盘面底部的三枚「控制台接口」。 */
+/** 功能入口不是菜单栏，而是盘面底部的五枚「控制台接口」。 */
 const PORTALS: readonly Portal[] = [
   { to: '/flow', index: '01', label: '行业资金流', caption: 'CAPITAL FLOW', tone: 'gold' },
-  { to: '/mainline', index: '02', label: '市场主线分析', caption: 'MAINLINE', tone: 'red' },
+  { to: '/mainline', index: '02', label: '市场主线', caption: 'MAINLINE', tone: 'red' },
   { to: '/stock', index: '03', label: '个股分析', caption: 'STOCK', tone: 'green' },
+  { to: '/cycle', index: '04', label: '经济周期', caption: 'CYCLE', tone: 'blue' },
+  { to: '/knowledge', index: '05', label: '知识宇宙', caption: 'KNOWLEDGE', tone: 'violet' },
 ]
 </script>
 
@@ -54,6 +56,7 @@ const PORTALS: readonly Portal[] = [
   display: flex;
   flex-direction: column;
   gap: 8px;
+  /* 5 列比原来的 4 列多一格，760 是「不进左侧导航、标签也不截断」的宽度 */
   width: min(760px, calc(100% - 32px));
   padding: 10px 12px 11px;
   border-radius: 20px;
@@ -97,7 +100,7 @@ const PORTALS: readonly Portal[] = [
 
 .feature-deck__rail {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 6px;
 }
 
@@ -107,8 +110,8 @@ const PORTALS: readonly Portal[] = [
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 9px 10px;
+  gap: 8px;
+  padding: 9px 8px;
   border-radius: 13px;
   color: var(--text-strong);
   transition:
@@ -124,6 +127,17 @@ const PORTALS: readonly Portal[] = [
 .portal--green {
   --portal-tone: var(--down);
   --portal-tint: rgba(46, 230, 166, 0.16);
+}
+
+.portal--blue {
+  --portal-tone: #60c4ff;
+  --portal-tint: rgba(96, 196, 255, 0.16);
+}
+
+/* 知识宇宙：紫青霓虹，和 3D 场景的强调色同源 */
+.portal--violet {
+  --portal-tone: #a78bfa;
+  --portal-tint: rgba(167, 139, 250, 0.16);
 }
 
 .portal:hover {

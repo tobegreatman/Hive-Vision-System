@@ -28,7 +28,7 @@ const round = (v, d = 2) => (v == null || !Number.isFinite(v) ? null : Math.roun
  * @param {'d1'|'d5'|'d10'} opt.period
  * @param {number} opt.expected 预期样本数
  * @param {number} opt.total    数据源自报总数
- * @param {string} opt.channel  live | jsonp | snapshot
+ * @param {string} opt.channel  live | snapshot
  * @param {number} opt.latencyMs
  * @param {number} opt.failovers
  * @param {number} [opt.now]

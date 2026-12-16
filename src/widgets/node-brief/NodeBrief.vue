@@ -16,6 +16,9 @@ import { useHiveNavigation } from '@/features/navigate-hive/use-hive-navigation'
 import { formatAmount, formatPct, formatPrice } from '@/shared/lib/format'
 import { AppButton, StatusPill } from '@/shared/ui'
 
+import IndexBrief from './IndexBrief.vue'
+import StockKlinePanel from './StockKlinePanel.vue'
+
 const store = useMarketStore()
 const { selected, detail, selectedNeighbors, activeBoard, savingId } = storeToRefs(store)
 const { step, clearNode } = useHiveNavigation()
@@ -47,7 +50,10 @@ const facts = computed(() => {
 
 <template>
   <div class="node-brief">
-    <template v-if="selected">
+    <!-- 指数没有涨跌停 / 换手率这类个股口径，改成完整分时图 -->
+    <IndexBrief v-if="selected && selected.kind === 'index'" :node="selected" />
+
+    <template v-else-if="selected">
       <header class="node-brief__head">
         <div class="node-brief__title">
           <span
@@ -78,6 +84,9 @@ const facts = computed(() => {
           {{ formatPct(selected.changePct) }}
         </span>
       </div>
+
+      <!-- 自定义板块的个股：分时 / 日 / 周 / 月 K 线就在详情里直接看，不用跳页 -->
+      <StockKlinePanel v-if="selected.custom && selected.secid" :node="selected" />
 
       <div class="node-brief__badges">
         <StatusPill :tone="limitTone(limitStatus)" :label="limitLabel(limitStatus)" />

@@ -1,9 +1,10 @@
-import type { MarketBoardSummary, MarketNode } from '@platform/contracts'
+import type { MarketBoardSummary, MarketExchange, MarketNode } from '@platform/contracts'
 import { CanvasTexture, SRGBColorSpace } from 'three'
 
 import { formatAmount, formatPct, formatPrice } from '@/shared/lib/format'
+import { sparkAxisMinutes } from '@/shared/lib/trading-session'
 
-import { sceneTrendColor } from './presentation'
+import { sceneTrendColor, symbolLabel, tint } from './presentation'
 
 const WIDTH = 512
 const HEIGHT = 320
@@ -41,7 +42,10 @@ function fitScale(
   minScale = 0.6,
 ): number {
   const total =
-    parts.reduce((sum, part) => sum + measure(ctx, part.text, part.size, part.family, part.weight), 0) +
+    parts.reduce(
+      (sum, part) => sum + measure(ctx, part.text, part.size, part.family, part.weight),
+      0,
+    ) +
     GAP * (parts.length - 1)
   if (total <= maxWidth) return 1
   return Math.max(minScale, maxWidth / total)
@@ -130,6 +134,111 @@ function finalize(canvas: HTMLCanvasElement): CanvasTexture {
   return texture
 }
 
+/** 分时区域：右下角，避开左侧「成交」文字与大号价格。 */
+const SPARK_BOX = { left: 300, top: 236, width: WIDTH - PAD - 300, height: 52 } as const
+
+/** 指数格子右下角的微型分时：昨收虚线 + 面积 + 折线，形状比数值更直观。 */
+function paintSparkline(
+  ctx: CanvasRenderingContext2D,
+  points: readonly number[],
+  base: number,
+  accent: string,
+  exchange: MarketExchange,
+  axis?: number | null,
+): void {
+  if (points.length < 2) return
+
+  // 0 代表「这一分钟还没有成交」，不是价格：参与缩放会把整条线压平，必须先剔除
+  const valid: { at: number; value: number }[] = []
+  points.forEach((value, index) => {
+    if (!Number.isFinite(value) || value <= 0) return
+    valid.push({ at: index, value })
+  })
+  if (valid.length < 2) return
+
+  // 240 个分钟点画进 168px 只会糊成一条；等距抽样到 ~80 点，末点单独补回。
+  // 抽样必须带着原始序号——X 轴按「全天第几分钟」定位，一旦把序号压成 0..n，
+  // 盘中只有几十个点也会被拉满整条轴，看起来像已经收盘。
+  const step = Math.max(1, Math.ceil(valid.length / 80))
+  const sampled: { at: number; value: number }[] = []
+  for (let index = 0; index < valid.length; index += step) {
+    sampled.push(valid[index]!)
+  }
+  const tail = valid[valid.length - 1]!
+  if (sampled[sampled.length - 1]?.at !== tail.at) sampled.push(tail)
+  if (sampled.length < 2) return
+
+  const series = sampled.map((point) => point.value)
+  const values = base > 0 ? [...series, base] : series
+  let min = Math.min(...values)
+  let max = Math.max(...values)
+  if (max - min < 1e-6) {
+    min -= 1
+    max += 1
+  }
+  const padding = (max - min) * 0.08
+  min -= padding
+  max += padding
+
+  const { left, top, width, height } = SPARK_BOX
+  // 分母是全天分钟数而不是点数：没走完的时间留在右侧空白，与详情图口径一致
+  const axisMinutes = sparkAxisMinutes(exchange, points.length, axis)
+  const xAt = (at: number): number => left + Math.min(1, at / axisMinutes) * width
+  const yAt = (value: number): number => top + height - ((value - min) / (max - min)) * height
+
+  if (base > 0) {
+    ctx.save()
+    ctx.strokeStyle = 'rgba(139, 163, 194, 0.42)'
+    ctx.lineWidth = 1.5
+    ctx.setLineDash([4, 5])
+    ctx.beginPath()
+    ctx.moveTo(left, yAt(base))
+    ctx.lineTo(left + width, yAt(base))
+    ctx.stroke()
+    ctx.restore()
+  }
+
+  const last = sampled[sampled.length - 1]!
+  const lastX = xAt(last.at)
+
+  ctx.save()
+  // 未走完的时间段铺一层极淡底纹，让留白看着是「还没到」而不是「图没画出来」。
+  // 贴图会被缩到屏幕上（512px → 约 200px），透明度比详情图略高才留得住。
+  if (last.at < axisMinutes) {
+    ctx.fillStyle = 'rgba(139, 163, 194, 0.1)'
+    ctx.fillRect(lastX, top, left + width - lastX, height)
+  }
+
+  ctx.beginPath()
+  ctx.moveTo(xAt(sampled[0]!.at), top + height)
+  sampled.forEach((point) => ctx.lineTo(xAt(point.at), yAt(point.value)))
+  // 面积收在当前点，不铺到右边缘，否则留白区被填满，一眼看不出当天还没走完
+  ctx.lineTo(lastX, top + height)
+  ctx.closePath()
+  const fill = ctx.createLinearGradient(0, top, 0, top + height)
+  fill.addColorStop(0, tint(accent, 0.3))
+  fill.addColorStop(1, tint(accent, 0))
+  ctx.fillStyle = fill
+  ctx.fill()
+
+  ctx.beginPath()
+  sampled.forEach((point, index) => {
+    if (index === 0) ctx.moveTo(xAt(point.at), yAt(point.value))
+    else ctx.lineTo(xAt(point.at), yAt(point.value))
+  })
+  ctx.strokeStyle = accent
+  ctx.lineWidth = 2.5
+  ctx.lineJoin = 'round'
+  ctx.lineCap = 'round'
+  ctx.stroke()
+
+  ctx.beginPath()
+  ctx.arc(xAt(last.at), yAt(last.value), 3.2, 0, Math.PI * 2)
+  ctx.fillStyle = accent
+  ctx.fill()
+  ctx.restore()
+}
+
 /** 个股 / 指数格子：名称 + 代码 + 最新价 + 涨跌幅 + 成交额。 */
 export function createNodeHexTexture(node: MarketNode): CanvasTexture {
   const { canvas, ctx } = createCanvas()
@@ -141,7 +250,7 @@ export function createNodeHexTexture(node: MarketNode): CanvasTexture {
   ctx.textBaseline = 'middle'
 
   // 名称（左）与代码（右）：先按名称实测宽度收窄，再让代码右对齐
-  const code = `${node.symbol}.${node.exchange}`
+  const code = symbolLabel(node)
   const codeWidth = measure(ctx, code, 24, MONO, 400)
   const name = fitText(ctx, node.name, 46, 30, SANS, 600, contentWidth - codeWidth - GAP)
 
@@ -182,6 +291,12 @@ export function createNodeHexTexture(node: MarketNode): CanvasTexture {
   ctx.fillStyle = '#7f97b7'
   ctx.fillText(`成交 ${formatAmount(node.turnover)}`, PAD, 268)
 
+  // 指数与自定义个股的格子右下角画当日分时：昨收取自当前涨跌幅，全球指数同样适用
+  if (node.spark && node.spark.length >= 2) {
+    const base = node.changePct > -99.9 ? node.price / (1 + node.changePct / 100) : 0
+    paintSparkline(ctx, node.spark, base, accent, node.exchange, node.sparkAxis)
+  }
+
   return finalize(canvas)
 }
 
@@ -195,7 +310,7 @@ export function createBoardHexTexture(board: MarketBoardSummary): CanvasTexture 
   paintInnerShade(ctx, accent)
   ctx.textBaseline = 'middle'
 
-  const count = `${board.count} 只`
+  const count = board.board === 'index' ? `${board.count} 条` : `${board.count} 只`
   const countWidth = measure(ctx, count, 26, MONO, 400)
   const label = fitText(ctx, board.label, 56, 34, SANS, 700, contentWidth - countWidth - GAP)
 

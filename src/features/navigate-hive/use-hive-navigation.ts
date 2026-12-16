@@ -66,8 +66,11 @@ export function useHiveNavigation() {
         return
       }
 
-      // 标的比 URL 里的板块更具体，以中标者为准修正层级
-      if (store.activeBoard !== node.board) {
+      // 标的比 URL 里的板块更具体，以中标者为准修正层级。
+      // 自定义板块是聚合视图：成员节点的 board 仍是原生板块，归属看 custom 标记。
+      const inCurrentBoard =
+        store.activeBoard === node.board || (store.activeBoard === 'custom' && node.custom === true)
+      if (!inCurrentBoard) {
         void router.replace({
           name: 'hive-board',
           params: { board: node.board },
@@ -105,6 +108,15 @@ export function useHiveNavigation() {
     void router.replace({ query: { node: id } })
   }
 
+  /**
+   * 从导航面板直接打开某只标的：板块与选中一次落位。
+   * 面板里的自选池个股可能不在当前层级，单靠 `selectNode` 只会改 query，
+   * 层级不对时路由 watcher 还会把选中拉回原板块。
+   */
+  function openNode(board: MarketBoard, id: string): void {
+    void router.push({ name: 'hive-board', params: { board }, query: { node: id } })
+  }
+
   function clearNode(): void {
     if (!routeNodeId.value) return
     void router.replace({ query: {} })
@@ -127,6 +139,7 @@ export function useHiveNavigation() {
     enterBoard,
     leaveBoard,
     goToBoard,
+    openNode,
     selectNode,
     clearNode,
     step,

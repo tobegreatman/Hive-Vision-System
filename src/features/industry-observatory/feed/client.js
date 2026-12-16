@@ -1,27 +1,26 @@
 /**
  * 浏览器端取数通道
  *
- * 三级通道，逐级降级，任何一级失败都不影响渲染：
- *   live     ── 同源流水线 /api/feed（推荐，含质量门禁与聚合）
- *   jsonp    ── 直连数据源（无 CORS 限制，静态部署可用）
+ * 只保留两条通道，任何一级失败都不影响渲染：
+ *   live     ── 同源代理 /api/feed（服务端抓取 + 缓存 + 透传聚合所需原始行）
  *   snapshot ── 内置快照（离线兜底，明确标注数据时间）
  *
- * 反限流：全局限速 + 分页串行 + 指数退避 + 本地缓存（60s）
+ * 曾经有第三条 `jsonp` 直连：那等于让第三方数据源在本页上下文里执行任意脚本，
+ * 还绕过了服务端的缓存与限流。上游访问现在全部收口到 Hono，
+ * 前端 CSP 也就能把 script-src 收成 'self'。
  */
-import { PROVIDER, buildListUrl, decodeRow, extractDiff, extractTotal } from '../adapters/eastmoney.js'
+import { INDUSTRY_PROVIDER } from '@platform/contracts'
+import { decodeRow } from '../adapters/eastmoney.js'
 import { build } from '../core/build.js'
 
 const CACHE_KEY = 'industry-flow:v1'
-const PAGE_GAP = 320
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 function readCache(period) {
   try {
     const raw = localStorage.getItem(`${CACHE_KEY}:${period}`)
     if (!raw) return null
     const obj = JSON.parse(raw)
-    if (Date.now() - obj.ts > 60_000) return null
+    if (!obj || typeof obj.ts !== 'number' || Date.now() - obj.ts > 60_000) return null
     return obj.payload
   } catch {
     return null
@@ -36,70 +35,38 @@ function writeCache(period, payload) {
   }
 }
 
-let seq = 0
-function jsonp(url, timeout = 9000) {
-  return new Promise((resolve, reject) => {
-    const name = `__iflow_${Date.now()}_${seq++}`
-    const script = document.createElement('script')
-    const timer = setTimeout(() => cleanup(new Error('timeout')), timeout)
-    function cleanup(err) {
-      clearTimeout(timer)
-      script.remove()
-      delete window[name]
-      if (err) reject(err)
-    }
-    window[name] = (data) => {
-      cleanup()
-      resolve(data)
-    }
-    script.onerror = () => cleanup(new Error('script error'))
-    script.src = `${url}${url.includes('?') ? '&' : '?'}cb=${name}`
-    document.head.appendChild(script)
-  })
-}
-
-/** 通道一：同源流水线 */
+/**
+ * 通道一：同源代理。
+ * 服务端只回「原始行情行 + 抓取元信息」，聚合仍在这里做，
+ * 保证业务规则（分组、评分、质量门禁）只有一份实现。
+ */
 async function viaApi(period, signal) {
-  const res = await fetch(`/api/feed?period=${period}`, { signal })
+  const startedAt = Date.now()
+  const res = await fetch(`/api/feed?period=${encodeURIComponent(period)}`, { signal })
   if (!res.ok) throw new Error(`api ${res.status}`)
-  const ct = res.headers.get('content-type') || ''
-  if (!ct.includes('application/json')) throw new Error('api not json')
-  const payload = await res.json()
-  if (payload?.schema !== 'industry-flow/v1') throw new Error('schema mismatch')
-  return payload
-}
 
-/** 通道二：浏览器直连数据源（JSONP 分页聚合） */
-async function viaJsonp(period, onProgress) {
-  const t0 = Date.now()
-  const pageSize = 100
-  const first = await jsonp(buildListUrl({ host: PROVIDER.hosts[0], page: 1, pageSize, sortBy: 'f12', sortDir: 0 }))
-  const total = extractTotal(first) || 496
-  const pages = Math.max(1, Math.ceil(total / pageSize))
+  const contentType = res.headers.get('content-type') || ''
+  if (!contentType.includes('application/json')) throw new Error('api not json')
 
-  let rows = extractDiff(first)
-  onProgress?.({ loaded: 1, pages })
+  const body = await res.json()
+  if (body?.schema !== 'industry-flow/rows-v1') throw new Error('schema mismatch')
+  if (!Array.isArray(body.records)) throw new Error('records missing')
 
-  for (let p = 2; p <= pages; p++) {
-    await sleep(PAGE_GAP)
-    const resp = await jsonp(buildListUrl({ host: PROVIDER.hosts[0], page: p, pageSize, sortBy: 'f12', sortDir: 0 }))
-    rows = rows.concat(extractDiff(resp))
-    onProgress?.({ loaded: p, pages })
-  }
+  const records = body.records.map(decodeRow).filter(Boolean)
+  if (!records.length) throw new Error('records empty')
 
-  const records = rows.map(decodeRow).filter(Boolean)
   return build(records, {
     period,
-    expected: total,
-    total,
-    channel: 'jsonp',
-    latencyMs: Date.now() - t0,
-    pages,
+    expected: body.total || INDUSTRY_PROVIDER.expected,
+    total: body.total || records.length,
+    channel: 'live',
+    latencyMs: body.latencyMs ?? Date.now() - startedAt,
+    pages: body.pages ?? null,
     failovers: 0,
   })
 }
 
-/** 通道三：内置快照 */
+/** 通道二：内置快照 */
 async function viaSnapshot(period) {
   const res = await fetch(`./data/snapshot-${period}.json`, { cache: 'no-store' })
   if (!res.ok) throw new Error('snapshot missing')
@@ -112,7 +79,7 @@ async function viaSnapshot(period) {
 /**
  * 统一取数入口
  * @param {'d1'|'d5'|'d10'} period
- * @param {{force?:boolean, onProgress?:Function}} opt
+ * @param {{force?:boolean, signal?:AbortSignal}} opt
  */
 export async function loadFeed(period, opt = {}) {
   if (!opt.force) {
@@ -123,22 +90,22 @@ export async function loadFeed(period, opt = {}) {
   const errors = []
 
   try {
-    const ctrl = new AbortController()
-    const timer = setTimeout(() => ctrl.abort(), 3500)
-    const payload = await viaApi(period, ctrl.signal)
-    clearTimeout(timer)
-    writeCache(period, payload)
-    return { payload, channel: 'live' }
+    // 代理层自身有 55s 缓存，这里只兜住「上游挂住不回」的情况
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 9000)
+    const onAbort = () => controller.abort()
+    opt.signal?.addEventListener('abort', onAbort, { once: true })
+
+    try {
+      const payload = await viaApi(period, controller.signal)
+      writeCache(period, payload)
+      return { payload, channel: 'live' }
+    } finally {
+      clearTimeout(timer)
+      opt.signal?.removeEventListener('abort', onAbort)
+    }
   } catch (e) {
     errors.push(`live: ${e.message}`)
-  }
-
-  try {
-    const payload = await viaJsonp(period, opt.onProgress)
-    writeCache(period, payload)
-    return { payload, channel: 'jsonp' }
-  } catch (e) {
-    errors.push(`jsonp: ${e.message}`)
   }
 
   try {
@@ -151,19 +118,10 @@ export async function loadFeed(period, opt = {}) {
   throw new Error(errors.join(' | '))
 }
 
+/** 板块分钟级资金流：同样走同源代理，服务端已做代码校验与字段解码。 */
 export async function loadIntraday(code) {
-  try {
-    const res = await fetch(`/api/intraday?code=${code}`)
-    if (res.ok) return await res.json()
-  } catch {
-    /* 忽略，走直连 */
-  }
-  const data = await jsonp(
-    `https://${PROVIDER.hosts[0]}/api/qt/stock/fflow/kline/get?lmt=0&klt=1&secid=90.${code}` +
-      `&fields1=f1,f2,f3,f7&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61`
-  )
-  return { code, points: (data?.data?.klines || []).map((line) => {
-    const [t, main, sm, md, lg, xl] = line.split(',')
-    return { t, main: +main, sm: +sm, md: +md, lg: +lg, xl: +xl }
-  }) }
+  const res = await fetch(`/api/intraday?code=${encodeURIComponent(code)}`)
+  if (!res.ok) throw new Error(`api ${res.status}`)
+  const body = await res.json()
+  return { code: body.code ?? code, points: Array.isArray(body.points) ? body.points : [] }
 }

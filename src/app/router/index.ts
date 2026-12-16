@@ -34,6 +34,18 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '个股分析' },
   },
   {
+    path: '/cycle',
+    name: 'cycle',
+    component: () => import('@/pages/cycle/CyclePage.vue'),
+    meta: { title: '经济周期' },
+  },
+  {
+    path: '/knowledge',
+    name: 'knowledge',
+    component: () => import('@/pages/knowledge/KnowledgePage.vue'),
+    meta: { title: '知识宇宙' },
+  },
+  {
     path: '/:pathMatch(.*)*',
     name: 'not-found',
     component: () => import('@/pages/not-found/NotFoundPage.vue'),

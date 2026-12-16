@@ -16,6 +16,7 @@ export const EXCHANGE_LABEL: Record<MarketExchange, string> = {
   SH: '沪',
   SZ: '深',
   BJ: '北',
+  GL: '全球',
 }
 
 export const SESSION_LABEL: Record<MarketSession, string> = {
@@ -56,9 +57,9 @@ export function sceneTrendColor(node: Pick<MarketNode, 'changePct'>): string {
   return SCENE_TREND_COLOR[trendOf(node.changePct)]
 }
 
-/** 展示用完整代码：600519.SH */
+/** 展示用完整代码：600519.SH；全球指数本身是 KS11 / BK0473，不再拼交易所后缀。 */
 export function symbolLabel(node: Pick<MarketNode, 'symbol' | 'exchange'>): string {
-  return `${node.symbol}.${node.exchange}`
+  return node.exchange === 'GL' ? node.symbol : `${node.symbol}.${node.exchange}`
 }
 
 /** 涨跌停徽标配色：正常态用中性色，避免「没事发生」被渲染成绿色成功态。 */
