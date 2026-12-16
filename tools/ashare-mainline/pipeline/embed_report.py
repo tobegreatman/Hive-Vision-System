@@ -9,12 +9,14 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 
-from pipeline import day
+from pipeline import cacheio, day
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -32,6 +34,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     day.add_as_of(ap)
     ap.add_argument("--src", default="")
+    ap.add_argument("--publish", action="store_true",
+                    help="生成后复制到 public/radar 与 dist/radar，并校验 md5")
     args = ap.parse_args()
     args.as_of = day.resolve(args.as_of)
 
@@ -55,10 +59,46 @@ def main() -> None:
     html = pat.sub(lambda m: block, html, count=1)
     html = html.replace("const STORAGE_KEY = 'aml-report-v1';",
                         f"const STORAGE_KEY = 'aml-report-{args.as_of}';")
+    # 页面构建标识：草稿（localStorage）只认同一份构建，否则重建后仍会显示上一版
+    # 归一化的结果——例如旧模板把 stage 清空后存盘，重开永远是一份空 stage 的报告，
+    # 而页面上没有任何线索说明它读的不是文件。页脚也会显示这个时间，便于辨认旧页面。
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    if "const BUILD_ID = 'dev';" not in html:
+        raise SystemExit("未找到 BUILD_ID 占位符")
+    html = html.replace("const BUILD_ID = 'dev';", f"const BUILD_ID = '{stamp}';")
     dest = ROOT / f"report-{args.as_of}.html"
-    io.open(dest, "w", encoding="utf-8", newline="\n").write(html)
+    cacheio.write_text(dest, html)
     print(f"  -> {dest.name}  {len(html.encode('utf-8')) / 1024:.0f} KB / "
           f"{len(report['mainlines'])} 条主线")
+
+    if args.publish:
+        repo = ROOT.parent.parent
+        src_md5 = hashlib.md5(dest.read_bytes()).hexdigest()
+        targets = [repo / "public" / "radar" / "index.html",
+                   repo / "dist" / "radar" / "index.html"]
+        copied = 0
+        for t in targets:
+            if not t.parent.exists():
+                print(f"  [warn] 发布跳过 {t.relative_to(repo)}：目录不存在")
+                continue
+            data = dest.read_bytes()
+            try:
+                cacheio.write_bytes(t, data)
+            except PermissionError:
+                # Windows 上目标被预览面板/浏览器持有句柄时 os.replace 会抛 WinError 5，
+                # 原子换名这条路走不通。就地重写：路径不变、预览刷新即得新内容，
+                # 代价是覆盖瞬间不是原子的，所以立即用 md5 校验兜住半截文件。
+                with open(t, "r+b") as f:
+                    f.seek(0)
+                    f.write(data)
+                    f.truncate()
+                print(f"  [warn] {t.relative_to(repo)} 被占用，已就地覆盖")
+            if hashlib.md5(t.read_bytes()).hexdigest() != src_md5:
+                raise SystemExit(f"[FATAL] 发布校验失败：{t}")
+            copied += 1
+            print(f"  -> {t.relative_to(repo)}  md5 {src_md5[:8]}")
+        if not copied:
+            raise SystemExit("[FATAL] 发布失败：public/radar 与 dist/radar 均不存在")
 
 
 if __name__ == "__main__":

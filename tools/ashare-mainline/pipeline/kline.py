@@ -490,6 +490,7 @@ def breadth(
     *,
     window: int = 20,
     calendar: list[str] | None = None,
+    quote_date: str | None = None,
 ) -> dict:
     """P2 广度：上涨占比 + 创 20 日新高占比。
 
@@ -509,6 +510,12 @@ def breadth(
     某天被过半成分股同时缺 → degraded，调用方必须 fail-closed；
     只被一两只缺 → 停牌，照常计入（与旧口径逐位一致）。
     历史本来就不足 21 根的（次新）直接跳过。
+
+    quote_date：报价所属交易日。**回溯历史日时必须传**——否则会拿今天的 price/prev_close
+    去判 as_of 当天的涨跌（新高用库内复权价、上涨用当日快照，两个口径混在一张表里）。
+    实测 2026-10-30 基准日配 11-05 报价：白酒上涨占比从 94.7% 变 100.0%、银行从 69.0% 变 21.4%，
+    而新高占比仍然正确，极难察觉。当 quote_date != as_of 时改用库内「今收 vs 昨收」，
+    两根都是复权序列、比值等于真实涨幅。
     """
     need_dates: set[str] | None = None
     if calendar:
@@ -520,9 +527,10 @@ def breadth(
     detail: list[dict] = []
     stale: list[str] = []
     miss_by_date: dict[str, int] = {}
+    same_day = quote_date is None or quote_date == as_of
     for code in codes:
         qd = quotes.get(code)
-        if not qd or not qd.get("price"):
+        if same_day and (not qd or not qd.get("price")):
             continue
         bars = store.bars(code, as_of, window + 1)
         if len(bars) < window + 1:
@@ -539,15 +547,18 @@ def breadth(
         prev = qd.get("prev_close")
         prev_high = max(c for d, c in bars[1:])
         valid += 1
-        if prev:
+        if not same_day:
+            if close > bars[1][1]:     # 回溯日：库内复权口径今收 vs 昨收，比值即真实涨幅
+                up += 1
+        elif qd and prev:
             if qd["price"] > prev:     # 原始价比较，避开两位小数截断
                 up += 1
-        elif (qd.get("chg_pct") or 0) > 0:
+        elif qd and (qd.get("chg_pct") or 0) > 0:
             up += 1
         is_high = close > prev_high
         if is_high:
             high += 1
-        detail.append({"code": code, "close": round(close, 4), "raw": qd["price"],
+        detail.append({"code": code, "close": round(close, 4), "raw": (qd or {}).get("price"),
                        "prev_close": prev, "prev_high": round(prev_high, 4),
                        "new_high": is_high})
 

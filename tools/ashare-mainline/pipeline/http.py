@@ -53,6 +53,8 @@ CACHE_DIR = PIPELINE / "cache"
 
 BLOCK_COOLDOWN = 300.0
 BLOCK_STREAK = 3
+# 熔断冷却落盘位置：daily 每步都起新进程，内存里的 `_blocked_until` 带不过去。
+COOLDOWN_PATH = CACHE_DIR / "http-cooldown.json"
 CONNECT_PROBE_DELAY = 0.5
 SLOW_FACTOR = 0.5          # 挨批时 rps 直接砍半
 SLOW_FLOOR = 0.5           # 但不再低于 0.5 rps
@@ -258,6 +260,7 @@ class Client:
         self._state = threading.Lock()
         self._streak: dict[str, int] = {}
         self._blocked_until: dict[str, float] = {}
+        self._load_cooldown()
         # 观测量
         self._inflight = 0
         self._peak = 0
@@ -365,14 +368,56 @@ class Client:
                 )
 
     def _note_block(self, blocked: bool, host: str = "") -> None:
+        tripped = False
         with self._state:
             if blocked:
                 n = self._streak.get(host, 0) + 1
                 self._streak[host] = n
                 if n >= BLOCK_STREAK:
                     self._blocked_until[host] = time.monotonic() + BLOCK_COOLDOWN
+                    tripped = True
             else:
                 self._streak[host] = 0
+        # 落盘必须在锁外：_save_cooldown 自己要拿同一把锁。
+        if tripped:
+            self._save_cooldown()
+
+    # ---- 熔断冷却的跨进程持久化 ----
+    def _load_cooldown(self) -> None:
+        """把上一进程留下的 host 冷却读回内存。
+
+        daily 是逐步起子进程（indices / factors / score…各自 new 一个 Client），
+        上一进程连续 3 次被拒后写下的冷却，下一进程原本一无所知，会立刻重新撞墙。
+        文件里存 epoch 秒，读入时换算成 monotonic 剩余量。
+        """
+        try:
+            raw = json.loads(COOLDOWN_PATH.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(raw, dict):
+            return
+        now_e, now_m = time.time(), time.monotonic()
+        with self._state:
+            for host, until in (raw or {}).items():
+                left = float(until) - now_e
+                if left > 0:
+                    self._blocked_until[host] = now_m + left
+
+    def _save_cooldown(self) -> None:
+        """把仍有效的冷却写成 epoch 秒；写失败只影响跨进程继承，不影响本轮取数。"""
+        now_e, now_m = time.time(), time.monotonic()
+        with self._state:
+            live = {h: round(now_e + (t - now_m), 1)
+                    for h, t in self._blocked_until.items() if t > now_m}
+        if not live:
+            return
+        try:
+            COOLDOWN_PATH.parent.mkdir(parents=True, exist_ok=True)
+            tmp = COOLDOWN_PATH.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(live, ensure_ascii=False, indent=1), encoding="utf-8")
+            tmp.replace(COOLDOWN_PATH)
+        except OSError:
+            pass
 
     def blocked_hosts(self) -> list[str]:
         now = time.monotonic()

@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -82,19 +83,48 @@ def _yi(v: float | None) -> float | None:
     return None if v is None else round(v / 1e8, 1)
 
 
+def _kline_days() -> list[str]:
+    """回退日历：K 线缓存里真实出现过的交易日（升序）。
+
+    `day.recent_days` 的日历源不一定覆盖到 as_of，缺日时 `_lag` 会静默返回 None，
+    报告里就会出现「滞后 None 个交易日」。这里用本地 K 线库兜底。
+    """
+    db_path = ROOT / "pipeline" / "cache" / "kline.sqlite"
+    if not db_path.exists():
+        return []
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            return [r[0] for r in con.execute(
+                "select distinct d from kline order by d").fetchall()]
+        finally:
+            con.close()
+    except Exception:                                     # noqa: BLE001
+        return []
+
+
 def _lag(as_of: str, data_as_of: str, cal: list[str] | None = None) -> int | None:
-    """数据日相对报告基准日的**交易日**滞后。as_of 与数据日相同 → 0。"""
+    """数据日相对报告基准日的**交易日**滞后。as_of 与数据日相同 → 0。
+
+    日历按「调用方 cal → day.recent_days → K 线库」逐级回退：前两者覆盖不到 as_of 时
+    不再直接返回 None，否则报告会写出「滞后 None 个交易日」，违反「正文无 None」的约定。
+    """
     if not as_of or not data_as_of:
         return None
     if as_of == data_as_of:
         return 0
+    sources: list[list[str]] = []
+    if cal:
+        sources.append(cal)
     try:
-        days = cal or day.recent_days(120)
+        sources.append(day.recent_days(120))
     except Exception:                                     # noqa: BLE001
-        return None
-    if data_as_of not in days or as_of not in days:
-        return None
-    return days.index(as_of) - days.index(data_as_of)
+        pass
+    sources.append(_kline_days())
+    for days in sources:
+        if days and data_as_of in days and as_of in days:
+            return days.index(as_of) - days.index(data_as_of)
+    return None
 
 
 def fetch(as_of: str, *, cli: http.Client | None = None) -> list[dict]:
@@ -189,6 +219,64 @@ def load(as_of: str) -> dict | None:
     if not p.exists():
         return None
     return json.loads(p.read_text(encoding="utf-8")).get("leverage")
+
+
+# 沿用上限：两融是慢变量（单日 σ≈0.5pct），滞后 3 个交易日约 1.5σ，对「水平 + 20 日趋势」
+# 的描述仍在噪音量级内；再往后就会把趋势判断带偏，宁可写 null。
+MAX_CARRY_LAG = 3
+
+
+def load_carried(as_of: str, *, max_lag: int = MAX_CARRY_LAG) -> tuple[dict | None, dict]:
+    """读当期两融缓存；当期缺失时沿用最近一期，并**按当前 as_of 重算滞后**。
+
+    **为什么允许沿用**
+    两融 T 日数据 T+1 早间才入库，取数失败一次就整块写 null 的代价，远大于沿用误差：
+    余额单日 σ≈0.5pct，滞后 1~3 个交易日对「截至某日的水位 + 20 日趋势」几乎无影响。
+    但沿用必须记账，不能拿旧数据冒充当期取数成功：
+      - `lag_trading_days` 用当前 as_of 重算（不能沿用旧文件里相对旧基准算的值）；
+      - `note` 写明数据日与沿用的缓存期数；
+      - 上游 coverage 记 `degraded` 而非 `full`。
+
+    **max_lag 是安全阀**：连续多期取数失败时，滞后会一路累加；超过 3 个交易日就不再沿用。
+
+    返回 `(leverage, info)`，`info = {"carried_from": 期数 | None, "rows": 行数 | None}`。
+    """
+    info: dict = {"carried_from": None, "rows": None}
+
+    p = CACHE / f"margin-{as_of}.json"
+    if p.exists():
+        blob = json.loads(p.read_text(encoding="utf-8"))
+        info["rows"] = blob.get("rows")
+        return blob.get("leverage"), info
+
+    cands = sorted(
+        (q for q in CACHE.glob("margin-*.json") if q.stem.removeprefix("margin-") < as_of),
+        key=lambda q: q.stem, reverse=True)
+    if not cands:
+        return None, info
+
+    # 逐个尝试而不是只取最新文件：文件名日期与 leverage.as_of 可能不同步
+    # （补跑历史期时会出现「文件名新、数据日旧」），按数据日的真实滞后来判可用性。
+    for src in cands:
+        blob = json.loads(src.read_text(encoding="utf-8"))
+        lev = blob.get("leverage") or {}
+        if not lev.get("as_of"):
+            continue
+
+        lag = _lag(as_of, lev["as_of"])
+        if lag is None or lag > max_lag:
+            continue
+
+        carried = src.stem.removeprefix("margin-")
+        lev = dict(lev)                               # 不污染缓存里的原对象
+        lev["lag_trading_days"] = lag
+        lev["note"] = (lev.get("note") or "") + (
+            f"；本期 margin-{as_of}.json 未取到，沿用 {carried} 缓存"
+            f"（数据日 {lev['as_of']}，相对 {as_of} 滞后 {lag} 个交易日），不用于当日归因")
+        info.update(carried_from=carried, rows=blob.get("rows"))
+        return lev, info
+
+    return None, info
 
 
 def main() -> int:

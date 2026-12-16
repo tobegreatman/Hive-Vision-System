@@ -6,9 +6,10 @@
 和 build_report.py（idx 元组）里的常量，来自某一轮人工核对。常量一旦写死，
 下一轮无论行情怎么走它都不会变，`rs` 因子的分母就成了假的。
 
-取数成本：7 个指数 = 1 次批量快照 + 7 次日 K，共 8 次请求。
-2026-10-31 腾讯日 K 曾被 WAF 拦（501），本轮（11-01）已恢复，故改为真取；
-接口不可用时写明确原因并回落到 IDX_REF，由 build_report 记进 data_quality.missing。
+取数成本：8 个指数 = 1 次批量快照 + 8 次日 K，共 9 次请求。
+日 K 主源腾讯（web.ifzq.gtimg.cn），被 WAF 拦时自动切东财 push2his；
+两源都要求最后一根 K 线日期必须等于 as_of，否则视为陈旧序列、不参与 5/20/60 日计算
+（2026-11-06 腾讯日 K 再次被 501，靠这条与东财回退才没有把空值写进当日缓存）。
 """
 from __future__ import annotations
 
@@ -40,6 +41,14 @@ INDEX_LIST = [
 ]
 
 KLINE_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={sym},day,,,{n},qfq"
+# 东财备用源：1=上交所/中证指数，0=深交所。f53 为收盘价。
+EM_KLINE_URL = ("https://push2his.eastmoney.com/api/qt/stock/kline/get?secid={secid}"
+                "&fields1=f1,f2,f3&fields2=f51,f52,f53,f54,f55,f56&klt=101&fqt=1&lmt={n}&end=20500101")
+EM_SECID = {
+    "000001.SH": "1.000001", "399001.SZ": "0.399001", "399006.SZ": "0.399006",
+    "000688.SH": "1.000688", "000300.SH": "1.000300", "000905.SH": "1.000905",
+    "000985.CSI": "1.000985", "000922.CSI": "1.000922",
+}
 
 
 def _f(x) -> float | None:
@@ -87,6 +96,24 @@ def closes(client: http.Client, sym: str, n: int = 65) -> list[tuple[str, float]
     return out
 
 
+def closes_em(client: http.Client, code: str, n: int = 65) -> list[tuple[str, float]]:
+    """东财备用日 K，升序。klines 每行 `日期,开,收,高,低,量,...`，第 2 项（下标 2）是收盘。"""
+    secid = EM_SECID.get(code)
+    if not secid:
+        return []
+    j = client.get_json(EM_KLINE_URL.format(secid=secid, n=n), retries=1)
+    rows = ((j.get("data") or {}).get("klines") or [])
+    out = []
+    for r in rows:
+        parts = r.split(",") if isinstance(r, str) else r
+        if len(parts) >= 3:
+            c = _f(parts[2])
+            if c:
+                out.append((parts[0], c))
+    out.sort()
+    return out
+
+
 def ret(series: list[tuple[str, float]], n: int) -> float | None:
     """最近 n 个交易日的复合收益；不足 n+1 根返回 None。"""
     if len(series) < n + 1:
@@ -99,22 +126,36 @@ def build(client: http.Client, as_of: str) -> dict:
     rows, errors = [], []
     for code, name, sym in INDEX_LIST:
         s = snap.get(sym) or {}
-        try:
-            ser = closes(client, sym)
-        except Exception as e:  # noqa: BLE001
-            errors.append(f"{name} 日K失败：{type(e).__name__}")
-            ser = []
+        ser: list[tuple[str, float]] = []
+        src = None
+        # 主源腾讯、备源东财。任一源返回的序列都必须有一根 as_of 当日的 K 线：
+        # 停牌、源延迟或返回上一交易日时，末根日期会小于 as_of，此时把它当「今天」去算
+        # 5/20/60 日，等于用昨天的收盘冒充今天，而且全程不报错。宁可当作缺失。
+        for source, fetch in (("tencent", lambda: closes(client, sym)),
+                              ("eastmoney", lambda: closes_em(client, code))):
+            try:
+                cand = fetch()
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"{name} 日K({source})失败：{type(e).__name__}")
+                continue
+            if not cand:
+                errors.append(f"{name} 日K({source})为空")
+                continue
+            if cand[-1][0] != as_of:
+                errors.append(f"{name} 日K({source})末根 {cand[-1][0]} ≠ {as_of}，视为陈旧")
+                continue
+            ser, src = cand, source
+            break
         if not ser:
-            errors.append(f"{name} 无日K")
-        last_date = ser[-1][0] if ser else None
+            errors.append(f"{name} 无可用日K")
         rows.append({
             "code": code, "name": name, "symbol": sym,
-            "trade_date": last_date,
+            "trade_date": ser[-1][0] if ser else None,
             "close": s.get("price") if s.get("price") else (ser[-1][1] if ser else None),
             "chg_1d": s.get("chg_pct"),
             "chg_5d": ret(ser, 5), "chg_20d": ret(ser, 20), "chg_60d": ret(ser, 60),
             "turnover_yi": s.get("amount_yi"),
-            "bars": len(ser),
+            "bars": len(ser), "kline_source": src,
         })
     return {"as_of": as_of, "snapshot_ts": next((v.get("ts") for v in snap.values()), None),
             "indices": rows, "errors": errors}
@@ -128,6 +169,27 @@ def load(as_of: str) -> dict | None:
         return json.loads(p.read_text(encoding="utf-8"))
     except ValueError:
         return None
+
+
+def refuse_overwrite(d: dict, prev: dict | None) -> tuple[bool, str]:
+    """本轮结果是否该拒绝覆盖磁盘上的旧文件。返回 (拒绝?, 原因)。
+
+    判据只有一个：**中证全指**（000985）的 20 日涨幅。它是 factors 的基准，
+    rs = (1+板块 20 日) ÷ (1+基准 20 日)；缺了会让 factors 回落到 FALLBACK_IDX_REF
+    （10-30 的常量，20 日 −14.44%，当日真实值 −6.26%），128 个板块的 rs 与全部分数一起偏。
+
+    其它 7 个指数缺了只是表格难看，不值得为它拒绝一份可用的数据；中证全指缺了不行。
+    """
+    base = next((r for r in d.get("indices", [])
+                 if str(r.get("code", "")).startswith("000985")), None)
+    if base and base.get("chg_20d") is not None:
+        return False, ""
+    prev_base = next((r for r in (prev or {}).get("indices", [])
+                      if str(r.get("code", "")).startswith("000985")), None)
+    if prev_base and prev_base.get("chg_20d") is not None:
+        return True, (f"中证全指 20 日涨幅取不到，磁盘上已有 "
+                      f"{prev_base['chg_20d'] * 100:+.2f}%")
+    return False, ""
 
 
 def main() -> int:
@@ -146,14 +208,34 @@ def main() -> int:
         print(f"  指数接口被拒，保留上一轮留存值：{e}")
         return 3
 
+    # 写入端守卫：中证全指是 factors 的基准（rs = (1+板块 20 日) ÷ (1+基准 20 日)），
+    # 它取不到时 factors 会回落到 FALLBACK_IDX_REF —— 那是 10-30 的常量，20 日 −14.44%，
+    # 而当日真实值是 −6.26%。基准一错，128 个板块的 rs 与全部分数会一起偏，
+    # 且 daily 仍然返回 0（看起来跑成功了）。
+    #
+    # 这个降级是静默的：build() 对每只指数都 try/except 兜住，EndpointBlocked 只在 errors
+    # 里留一行，main 看不到异常就会拿「收盘价有、涨幅全 null」的结果覆盖上一轮的好数据。
+    # 2026-11-05 连续第三次重跑时实测触发（腾讯日 K 被 WAF 拦），所以在这里拦住。
+    refuse, why = refuse_overwrite(d, load(args.as_of))
+    if refuse:
+        print(f"  ⚠ {why}，拒绝覆盖（{len(d['errors'])} 个错误）")
+        for e in d["errors"][:4]:
+            print(f"    {e}")
+        return 3
+    base_row = next((r for r in d["indices"] if str(r["code"]).startswith("000985")), None)
+    if base_row is None or base_row["chg_20d"] is None:
+        print("  ⚠ 中证全指 20 日涨幅取不到，且无历史留存值——下游 factors 将回落常量基准")
+
     dest = CACHE / f"indices-{args.as_of}.json"
     dest.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"  {'指数':<10}{'收盘':>10}{'1日':>9}{'5日':>9}{'20日':>9}{'60日':>9}{'成交额亿':>10}  日K")
     for r in d["indices"]:
         def p(v):
             return "null" if v is None else f"{v * 100:+.2f}%"
+        src = {"tencent": "TX", "eastmoney": "EM"}.get(r.get("kline_source") or "", "-")
         print(f"  {r['name']:<10}{(r['close'] or 0):>10.2f}{p(r['chg_1d']):>9}{p(r['chg_5d']):>9}"
-              f"{p(r['chg_20d']):>9}{p(r['chg_60d']):>9}{(r['turnover_yi'] or 0):>10.1f}{r['bars']:>5}")
+              f"{p(r['chg_20d']):>9}{p(r['chg_60d']):>9}{(r['turnover_yi'] or 0):>10.1f}"
+              f"{r['bars']:>5} {src}")
     if d["errors"]:
         print("  ⚠", "；".join(d["errors"]))
     print(f"  快照时间戳 {d['snapshot_ts']} | 请求 {cli.stats.ok} 次 / 失败 {cli.stats.failed}")

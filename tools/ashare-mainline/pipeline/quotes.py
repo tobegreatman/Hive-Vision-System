@@ -12,6 +12,9 @@ qt.gtimg.cn 支持一次查 60~120 只（实测 120 只 0.24s）。这是替代�
 """
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from .http import Client
 
 BATCH = 60
@@ -101,3 +104,38 @@ def trade_date(quotes: dict[str, dict]) -> str | None:
         if len(ts) >= 8:
             return f"{ts[:4]}-{ts[4:6]}-{ts[6:8]}"
     return None
+
+
+def load(cache_dir: str | Path, as_of: str) -> tuple[dict, str | None]:
+    """读 quotes-<as_of>.json，返回 (快照, 快照本身的交易日)。
+
+    文件名里的 as_of 是**这份快照供哪一天的分析使用**，不是快照自身的交易日。
+    两者本应相等，但回溯历史日时上游只给「最新」报价（跑 --as-of 2026-10-30 拿到的
+    是 11-05 的成交额），历史版本会照样写成 quotes-2026-10-30.json。后果不是数字难看，
+    而是静默选错票：score.leader_chg5 与 build_v16 的龙头梯队都按 amount_yi 排序，
+    用 11-05 的成交额去选 10-30 的龙头，选出来的可能压根不在当天的领涨名单里。
+
+    现在由 save() 守写入端，文件名与内容不会再分叉；读取端仍返回快照交易日，
+    让调用方能判断这份快照是不是本日的（返回 None 表示文件不存在）。
+    """
+    p = Path(cache_dir) / f"quotes-{as_of}.json"
+    if not p.exists():
+        return {}, None
+    snap = json.loads(p.read_text(encoding="utf-8"))
+    return snap, trade_date(snap)
+
+
+def save(cache_dir: str | Path, as_of: str, snap: dict) -> tuple[bool, str | None]:
+    """落盘快照，返回 (是否写入, 快照交易日)。
+
+    **只写快照交易日 == as_of 的情况。** 回溯时报价是「抓取那一刻的最新」，
+    与基准日不同源；写进 quotes-<as_of>.json 会让文件名撒谎，而下游只按文件名取用、
+    无从察觉。宁可让当日缓存缺失（回溯时 breadth 走库内复权价、append 直接跳过），
+    也不要制造一个看起来像「10-30 快照」的 11-05 文件。
+    """
+    td = trade_date(snap)
+    if td and td != as_of:
+        return False, td
+    Path(cache_dir, f"quotes-{as_of}.json").write_text(
+        json.dumps(snap, ensure_ascii=False), encoding="utf-8")
+    return True, td

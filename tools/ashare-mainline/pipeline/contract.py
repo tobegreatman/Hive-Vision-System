@@ -122,12 +122,17 @@ FUNDFLOW_URL = (
     "https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_INDUSTRY_FUNDFLOW"
     "&columns=BOARD_CODE,BOARD_NAME,TRADE_DATE,CHANGE_RATE,NET_INFLOW,NET_INFLOW_RATIO"
     "&pageNumber=1&pageSize=200&sortColumns=TRADE_DATE&sortTypes=-1"
+    # 只给下限时接口按 TRADE_DATE 倒序返回，第一行永远是「今天」，而 _fundflow_check
+    # 要求 dates[0] == as_of——用 --as-of 回溯任意历史日都会必然失败（实测 10-30：
+    # 最新行 2026-11-05）。上限必须写进 filter，而不是事后比较。
     "&filter=(BOARD_CODE%3D%22{board}%22)(TRADE_DATE%3E%3D%27{since}%27)"
+    "(TRADE_DATE%3C%3D%27{as_of}%27)"
 )
 MARGIN_URL = (
     "https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPTA_RZRQ_LSHJ"
     "&columns=DIM_DATE,RZYE,RQYE,RZRQYE,RZYEZB&pageNumber=1&pageSize=5"
     "&sortColumns=DIM_DATE&sortTypes=-1"
+    "&filter=(DIM_DATE%3C%3D%27{as_of}%27)"
 )
 CONSTITUENT_URL = (
     "https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_BOARD_CONSTITUENT"
@@ -142,7 +147,7 @@ def builtin(as_of: str, since: str) -> list[Contract]:
     return [
         Contract(
             name="东财资金流 RPT_INDUSTRY_FUNDFLOW",
-            url=FUNDFLOW_URL.format(board="BK1277", since=since),
+            url=FUNDFLOW_URL.format(board="BK1277", since=since, as_of=as_of),
             check=_fundflow_check(as_of),
             hint="确认目标日已披露、板块未停更",
         ),
@@ -170,7 +175,7 @@ def builtin(as_of: str, since: str) -> list[Contract]:
         ),
         Contract(
             name="东财两融市场汇总 RPTA_RZRQ_LSHJ",
-            url=MARGIN_URL,
+            url=MARGIN_URL.format(as_of=as_of),
             check=_margin_check(as_of),
             hint="确认 reportName 未改名；滞后 1 个交易日属正常，不要据此判失败",
             required=False,

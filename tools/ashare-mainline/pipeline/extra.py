@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import pickle
 import sys
 from pathlib import Path
 
@@ -20,7 +19,7 @@ if hasattr(sys.stdout, "reconfigure"):
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from pipeline import day, http, kline, quotes  # noqa: E402
+from pipeline import cacheio, day, http, kline, quotes  # noqa: E402
 
 CACHE = ROOT / "pipeline" / "cache"
 CONST_URL = ("https://datacenter-web.eastmoney.com/api/data/v1/get?"
@@ -36,7 +35,10 @@ def main() -> int:
     args = ap.parse_args()
     args.as_of = day.resolve(args.as_of)
 
-    fac = json.loads((CACHE / f"factors-{args.as_of}.json").read_text(encoding="utf-8"))
+    fac_p = CACHE / f"factors-{args.as_of}.json"
+    fac, warns = cacheio.read_json(fac_p, "factors", as_of=args.as_of,
+                                   expect_rule=cacheio.FACTORS_RULE)
+    cacheio.warn(warns)
     ix = {v["name"]: v["code"] for v in fac["rows"].values()}
     names = [n.strip() for n in args.boards.split(",") if n.strip()]
     missing = [n for n in names if n not in ix]
@@ -50,19 +52,29 @@ def main() -> int:
         j = cli.get_json(CONST_URL.format(code=code))
         rows = ((j.get("result") or {}).get("data")) or []
         cons[code] = [str(r["SECURITY_CODE"]).zfill(6) for r in rows if r.get("SECURITY_CODE")]
-        (CACHE / f"codes-{code}.json").write_text(
-            json.dumps(cons[code], ensure_ascii=False), encoding="utf-8")
+        cacheio.write_text(CACHE / f"codes-{code}.json",
+                           json.dumps(cons[code], ensure_ascii=False))
+    # codes-INDEX.json 是 score/组装的成分股白名单（run 只写本轮候选）。extra 抓了新的
+    # 板块却不登记，下游 members 就取不到它们的成分股，涨停数、龙头、拥挤惩罚一律归零，
+    # 算出来的分数是错的。这里合并写回，不覆盖 run 已经写好的部分。
+    _idx = CACHE / f"codes-INDEX-{args.as_of}.json"
+    _old = list(json.loads(_idx.read_text(encoding="utf-8"))) if _idx.exists() else []
+    cacheio.write_text(_idx, json.dumps(sorted(set(_old) | set(cons)), ensure_ascii=False))
 
     codes = list(dict.fromkeys(c for v in cons.values() for c in v))
-    qpath = CACHE / f"quotes-{args.as_of}.json"
-    snap = json.loads(qpath.read_text(encoding="utf-8")) if qpath.exists() else {}
+    snap, _snap_date = quotes.load(CACHE, args.as_of)
     need = [c for c in codes if c not in snap]
     if need:
         snap.update(quotes.fetch(cli, need))
-        qpath.write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
+        _wrote, _qd = quotes.save(CACHE, args.as_of, snap)
+        if not _wrote:
+            print(f"  ⚠ 快照未落盘：报价交易日 {_qd} 与 as_of {args.as_of} 不一致")
 
     dest = CACHE / f"extra-{args.as_of}.json"
-    p = pickle.loads((CACHE / f"panel-{args.as_of}.pkl").read_bytes())
+    pkl = CACHE / f"panel-{args.as_of}.pkl"
+    p, warns = cacheio.read_pickle(pkl, "panel", as_of=args.as_of,
+                                   expect_rule=cacheio.PANEL_RULE)
+    cacheio.warn(warns)
     cal = sorted(p["by_date"])
     store = kline.Store(CACHE / "kline.sqlite")
     try:
@@ -71,7 +83,12 @@ def main() -> int:
     except http.EndpointBlocked as e:
         print(f"  ⚠ 建库接口不可用，用库内数据继续：{e}")
     w = kline.append_from_quotes(store, {c: snap[c] for c in codes if c in snap}, args.as_of)
-    print(f"  当日报价入库 {w.get('written')} 行")
+    # 与 run.py 保持一致：回溯历史日时报价是「最新快照」，日期不符必须写明白，
+    # 否则日志里只有「入库 0 行」，看不出是保护生效还是真没数据。
+    if w.get("skipped"):
+        print(f"  ⚠ 报价未入库：{w['skipped']}")
+    else:
+        print(f"  当日报价入库 {w.get('written')} 行")
 
     # 增量写：只补新板块时不能把上一批结果冲掉，否则 rotation.emerging 会悄悄变样。
     # 需要整体重算时用 --fresh。
@@ -81,7 +98,8 @@ def main() -> int:
         out["rows"].update(prev.get("rows") or {})
         print(f"  沿用已有 {len(prev.get('rows') or {})} 个板块结果，本次覆盖同名项")
     for code, name in pairs:
-        b = kline.breadth(store, cons[code], args.as_of, snap, calendar=cal)
+        b = kline.breadth(store, cons[code], args.as_of, snap, calendar=cal,
+                          quote_date=quotes.trade_date(snap))
         out["rows"][code] = {"name": name, **{k: b.get(k) for k in
                             ("up_ratio", "new_high_ratio", "valid", "degraded",
                              "hole_count", "stale")}}
@@ -89,7 +107,10 @@ def main() -> int:
               f"新高 {(b.get('new_high_ratio') or 0) * 100:5.1f}% 有效 {b.get('valid')} "
               f"退化 {bool(b.get('degraded'))}")
     store.close()
-    dest.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    out[cacheio.META] = cacheio.make_meta(args.as_of, cacheio.EXTRA_RULE,
+                                          {"factors": fac_p, "panel": pkl},
+                                          rows=len(out["rows"]))
+    cacheio.write_json(dest, out)
     print(f"  -> {dest.relative_to(ROOT)}")
     return 0
 

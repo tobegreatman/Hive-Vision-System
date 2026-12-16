@@ -8,9 +8,6 @@
 from __future__ import annotations
 
 import argparse
-import json
-import pickle
-import statistics
 import sys
 from pathlib import Path
 
@@ -20,7 +17,7 @@ if hasattr(sys.stdout, "reconfigure"):
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from pipeline import day, panel  # noqa: E402
+from pipeline import cacheio, day, panel, regime  # noqa: E402
 
 # 指数多周期收益优先读 pipeline/indices.py 真取的结果（cache/indices-<as_of>.json）。
 # 下面这份只是接口不可用时的兜底：常量写死后，下一轮无论行情怎么走它都不会变，
@@ -82,31 +79,8 @@ def pct_rank(values: dict[str, float], target: str) -> float:
 
 
 def weighted_index(panel_data: dict, n: int) -> float | None:
-    """成交额加权指数（买入持有口径），用来复核基准的量级。
-
-    权重取 **t−n 当日** 成交额，然后一直持有到 t，中途不换手。
-    早期版本是每日按前一日成交额再平衡，那会把波动损耗算进去：60 日实测 −0.41%，
-    而买入持有 −6.51%、中证全指真值 −11.27%。差值 10.86pct 全是再平衡噪声，
-    拿它去判「基准对不对」必然误判。
-    """
-    dates = sorted(panel_data["by_date"])
-    if len(dates) < n + 1:
-        return None
-    base_d = dates[-n - 1]
-    w = {c: v["amount"] for c, v in panel_data["by_date"][base_d].items()
-         if v.get("amount") and v.get("pct") is not None}
-    if not w:
-        return None
-    tot = sum(w.values())
-    out = 0.0
-    for c, wt in w.items():
-        r = 1.0
-        for d in dates[-n:]:
-            row = panel_data["by_date"][d].get(c)
-            if row and row.get("pct") is not None:
-                r *= 1.0 + row["pct"] / 100.0
-        out += wt / tot * (r - 1.0)
-    return out
+    """成交额加权指数（买入持有口径）。实现已移到 regime，保留别名兼容旧调用。"""
+    return regime.weighted_index(panel_data, n)
 
 
 def main() -> int:
@@ -116,9 +90,17 @@ def main() -> int:
     args.as_of = day.resolve(args.as_of)
     IDX_REF, IDX_LIVE = load_idx_ref(args.as_of)
 
-    p = pickle.loads((ROOT / "pipeline" / "cache" / f"panel-{args.as_of}.pkl").read_bytes())
-    run = json.loads((ROOT / "pipeline" / "cache" / f"run-{args.as_of}.json").read_text(encoding="utf-8"))
+    pkl = ROOT / "pipeline" / "cache" / f"panel-{args.as_of}.pkl"
+    p, warns = cacheio.read_pickle(pkl, "panel", as_of=args.as_of,
+                                   expect_rule=cacheio.PANEL_RULE)
+    cacheio.warn(warns)
+    run, warns = cacheio.read_json(ROOT / "pipeline" / "cache" / f"run-{args.as_of}.json",
+                                   "run", as_of=args.as_of, expect_rule=cacheio.RUN_RULE)
+    cacheio.warn(warns)
     boards = {b["code"]: b["name"] for b in p["boards"]}
+    # 「跑赢基准天数」的基准：逐日成交额加权全市场收益，与 weighted_index 同源。
+    # 指数缓存只有区间快照，回溯日拿不到指数当天收益；面板每天都在，可复算。
+    mkt_daily = regime.market_daily(p)
 
     # 基准复核
     print("=" * 62)
@@ -143,13 +125,13 @@ def main() -> int:
         # 60 日阳线占比
         tail60 = hist[-60:]
         up_days = sum(1 for _, x in tail60 if x > 0) / len(tail60)
+        # 20 日跑赢基准天数：板块当日涨幅 > 全市场成交额加权涨幅
+        hm = [(d, x) for d, x in hist if d in mkt_daily][-20:]
+        beat_20 = (sum(1 for d, x in hm if x > mkt_daily[d]) / len(hm)) if len(hm) >= 10 else None
         m1 = panel.top_days(p, code, n=20, top=10)
-        series = panel.share_series(p, code)
-        shares = [s for _, s in series]
-        cur = shares[-1] if shares else None
-        d5 = cur - shares[-6] if len(shares) >= 6 else None
-        d20 = cur - shares[-21] if len(shares) >= 21 else None
-        pct = sum(1 for s in shares if s <= cur) / len(shares) if shares else None
+        st = panel.share_stats(p, code)   # 唯一实现，与 run 的 P3 闸门同源
+        cur, d5, d20 = st["share"], st["share_chg_5"], st["share_chg_20"]
+        pct = st["share_pct_250"]
         # 资金流：5 日净额 / 5 日成交额
         nets, amts = [], []
         for d, m in sorted(p["by_date"].items())[-5:]:
@@ -163,8 +145,10 @@ def main() -> int:
             "chg_1d": chg[1], "chg_5d": chg[5], "chg_20d": chg[20], "chg_60d": chg[60],
             "up_days_60": round(up_days, 4),
             "days_top10_20": m1["days_top10_20"], "consecutive_top10": m1["consecutive_top10"],
-            "share": cur, "share_chg_5": d5, "share_chg_20": d20, "share_pct_250": round(pct, 4) if pct else None,
+            "share": cur, "share_chg_5": d5, "share_chg_20": d20, "share_pct_250": pct,
+            "share_samples": st["samples"],
             "flow5": round(flow5, 5) if flow5 is not None else None,
+            "beat_20": round(beat_20, 4) if beat_20 is not None else None,
         }
 
     base20 = IDX_REF["000985"]["chg_20d"]
@@ -188,13 +172,36 @@ def main() -> int:
     d5c = col("share_chg_5")
     fl = col("flow5")
     g20 = col("chg_20d")
+    rs60 = col("rs_60")
+    beat = col("beat_20")
+
+    # rs 去冗余：20 日与 60 日超额分位各有权重，再叠加「跑赢基准天数」的一致性。
+    # 旧口径 rs_20 是 chg_20d 的仿射变换（分母是常数），128 个板块里 126 个分位相同，
+    # 25/90 的最大权重实际只重复了一次 20 日涨幅。合成后保留动量主信号，又引入
+    # 中期趋势与胜率两个独立维度；三项各自缺失时按剩余权重归一，不把缺失当 0。
+    BLEND_W = {"rs_20": 0.5, "rs_60": 0.3, "beat_20": 0.2}
+    for code in rows:
+        parts = {"rs_20": pct_rank(rs20, code), "rs_60": pct_rank(rs60, code),
+                 "beat_20": pct_rank(beat, code)}
+        wsum = sum(BLEND_W[k] for k, v in parts.items() if v is not None)
+        rows[code]["rs_parts"] = {**parts, "weights": BLEND_W}
+        rows[code]["rs_blend"] = (round(sum(BLEND_W[k] * v for k, v in parts.items()
+                                            if v is not None) / wsum, 2) if wsum else None)
 
     out = {"as_of": args.as_of, "boards": len(rows), "base": IDX_REF["000985"], "rows": rows,
            "base_source": "indices-live" if IDX_LIVE else "fallback-const",
            "pct": {}, "benchmark_check": {str(n): weighted_index(p, n) for n in (5, 20, 60)}}
+    out[cacheio.META] = cacheio.make_meta(
+        args.as_of, cacheio.FACTORS_RULE,
+        {"panel": pkl, "indices": ROOT / "pipeline" / "cache" / f"indices-{args.as_of}.json"},
+        boards=len(rows), base_source=out["base_source"],
+    )
     for code in rows:
         out["pct"][code] = {
             "rs_20": pct_rank(rs20, code),
+            "rs_60": pct_rank(rs60, code),
+            "beat_20": pct_rank(beat, code),
+            "rs_blend": rows[code].get("rs_blend"),
             "days_top10_20": pct_rank(dt, code),
             "consecutive_top10": pct_rank(cs, code),
             "up_days_60": pct_rank(ud, code),
@@ -224,12 +231,13 @@ def main() -> int:
         pc = out["pct"].get(c)
         if not pc:
             continue
-        print(f"  {boards[c]:<12} rs20 {pc['rs_20']:>6.1f} | P1天 {pc['days_top10_20']:>6.1f} "
+        print(f"  {boards[c]:<12} rs20 {pc['rs_20']:>6.1f} blend {pc['rs_blend']:>6.1f} | "
+              f"P1天 {pc['days_top10_20']:>6.1f} "
               f"连 {pc['consecutive_top10']:>6.1f} 阳 {pc['up_days_60']:>6.1f} | "
               f"份额 {pc['share']:>6.1f} Δ5 {pc['share_chg_5']:>6.1f} | 流 {pc['flow5']:>6.1f}")
 
     dest = ROOT / "pipeline" / "cache" / f"factors-{args.as_of}.json"
-    dest.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    cacheio.write_json(dest, out)
     print(f"\n  -> {dest.relative_to(ROOT)}")
     return 0
 

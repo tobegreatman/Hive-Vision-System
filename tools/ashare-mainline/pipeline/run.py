@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import pickle
 import sys
 import time
 from pathlib import Path
@@ -20,11 +19,11 @@ if hasattr(sys.stdout, "reconfigure"):
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from pipeline import contract, day, http, kline, panel, quotes  # noqa: E402
+from pipeline import (cacheio, contract, day, http, kline, panel, quotes,  # noqa: E402
+                      regime, universe, westock)
 
 SINCE = "2025-09-15"
 P1_DAYS, P1_STREAK = 6, 2
-P3_CHG, P3_PCT = 0.005, 0.60
 CACHE = ROOT / "pipeline" / "cache"
 
 
@@ -62,19 +61,13 @@ def p1_metrics(panel_data: dict, code: str, n: int = 20) -> dict:
 
 
 def p3_metrics(panel_data: dict, code: str) -> dict:
-    series = panel.share_series(panel_data, code)
-    if len(series) < 6:
-        return {"turnover_share": None, "chg_5": None, "pct_250": None}
-    shares = [s for _, s in series]
-    cur = shares[-1]
-    base = shares[-6]
-    delta = cur - base
-    pct = sum(1 for s in shares if s <= cur) / len(shares)
+    """P3 量能指标，走 panel.share_stats 的唯一实现（不再本地重算分位）。"""
+    st = panel.share_stats(panel_data, code)
     return {
-        "turnover_share": round(cur, 6),
-        "chg_5": round(delta, 6),
-        "pct_250": round(pct, 4),
-        "samples": len(shares),
+        "turnover_share": st["share"],
+        "chg_5": st["share_chg_5"],
+        "pct_250": st["share_pct_250"],
+        "samples": st["samples"],
     }
 
 
@@ -130,8 +123,37 @@ def main() -> int:
     # 同一份数据两次全量请求，既浪费也是限流的主要来源。
     pkl = ROOT / "pipeline" / "cache" / f"panel-{args.as_of}.pkl"
     pkl.parent.mkdir(parents=True, exist_ok=True)
-    pkl.write_bytes(pickle.dumps(p))
+    p[cacheio.META] = cacheio.make_meta(args.as_of, cacheio.PANEL_RULE, since=args.since,
+                                        boards=len(p["boards"]))
+    cacheio.write_pickle(pkl, p)
     tm.mark("板块面板", f"{len(p['boards'])} 个现役板块 / {p['span']} 日")
+
+    # 生存偏差：当期只对「今天还在更新」的板块拉历史，历史横截面天然缺掉已消失的板块。
+    # 这里顺手落当日清单、并对 20/60/120/250 日前各发一次清单请求做锚点量化（共 5 次），
+    # 失败不影响面板与闸门——但 build_v16 会在 data_quality.notes 里如实写明「未量化」。
+    print("\n[2.6] 板块清单快照（生存偏差）")
+    try:
+        uni = universe.capture(cli, args.as_of, sorted(p["by_date"]))
+        tm.mark("清单快照", f"当日 {uni['current']['count']} 个 / 锚点 {uni['drift']['anchors_ok']} 档")
+    except Exception as e:  # noqa: BLE001 - 辅助数据，失败不应中断当日主线
+        print(f"  ⚠ 清单快照失败：{e}（面板与闸门不受影响，报告将标注未量化）")
+        tm.mark("清单快照", "失败")
+
+    # 先定市场 regime，再算闸门：P2 的上涨/新高、P3 的 Δ5 都是绝对量，阈值要随
+    # 进攻/震荡/防御三档变。判定只用面板，不额外发请求；结果落 regime-<as_of>.json，
+    # score / build_v16 读同一份，避免两处各判一次得出不同结论。
+    print("\n[2.5] 市场 regime")
+    reg = regime.classify(p, args.as_of)
+    regime.write(args.as_of, reg, pkl)
+    th = reg["thresholds"]
+    s = reg["signals"]
+    print(f"  {reg['regime']}（{reg['label']}） 票 {reg['votes']:+d} | "
+          f"基准20日 {(s['bench_20d'] or 0) * 100:+.2f}% / 上涨板块 "
+          f"{(s['board_up_ratio'] or 0) * 100:.1f}% / 当日额÷20日均 "
+          f"{s['amount_trend'] if s['amount_trend'] is not None else float('nan'):.3f}")
+    print(f"  阈值 P2 上涨 {th['p2_up'] * 100:.0f}% / 新高 {th['p2_new_high'] * 100:.0f}% | "
+          f"P3 Δ5 {th['p3_share_chg_5'] * 100:+.1f}pct")
+    tm.mark("市场 regime", f"{reg['regime']} 票 {reg['votes']:+d}")
 
     print("\n[3] P1 / P3 全样本穷举")
     p1 = {b["code"]: p1_metrics(p, b["code"]) for b in p["boards"]}
@@ -141,7 +163,8 @@ def main() -> int:
         c = b["code"]
         m1, m3 = p1[c], p3[c]
         gate1 = m1["days_top10_20"] >= P1_DAYS and m1["consecutive_top10"] >= P1_STREAK
-        gate3 = (m3["chg_5"] or 0) >= P3_CHG and (m3["pct_250"] or 0) >= P3_PCT
+        gate3 = panel.p3_pass(m3["chg_5"], m3["pct_250"], m3["samples"],
+                              th["p3_share_chg_5"])
         if gate1 or gate3:
             cand.append({"code": c, "name": b["name"], "p1": gate1, "p3": gate3, **m1, **m3})
     cand.sort(key=lambda x: (x["p1"] and x["p3"], x["p1"], x["p3"]), reverse=True)
@@ -173,7 +196,9 @@ def main() -> int:
     for k, v in cons.items():
         (ROOT / "pipeline" / "cache" / f"codes-{k}.json").write_text(
             json.dumps(v, ensure_ascii=False), encoding="utf-8")
-    (ROOT / "pipeline" / "cache" / "codes-INDEX.json").write_text(
+    # 索引带日期。曾经是全局唯一的 codes-INDEX.json，一次历史回溯就会覆盖它，
+    # 导致当天的 score 按另一天的候选名单取成分股（详见 score.py 同处注释）。
+    (ROOT / "pipeline" / "cache" / f"codes-INDEX-{args.as_of}.json").write_text(
         json.dumps({c["code"]: c["name"] for c in cand}, ensure_ascii=False, indent=1), encoding="utf-8")
     tm.mark("成分股", f"{len(all_codes)} 只")
 
@@ -182,9 +207,45 @@ def main() -> int:
     print(f"  {len(all_codes)} 只 -> 命中 {len(q)} 只 | 交易日 {quotes.trade_date(q)}")
     # 报价快照必须落盘：score.py 判龙头要按当日成交额排序，没有快照它就得自己再拉 9 次
     # （同一份数据两次全量请求）。盘后价格不变，同一轮内复用是安全的；跨轮由文件日期兜住。
-    qfile = CACHE / f"quotes-{args.as_of}.json"
-    qfile.write_text(json.dumps(q, ensure_ascii=False), encoding="utf-8")
+    wrote, qd = quotes.save(CACHE, args.as_of, q)
+    if not wrote:
+        print(f"  ⚠ 快照未落盘：报价交易日 {qd} 与 as_of {args.as_of} 不一致。"
+              f"回溯时上游只给最新报价，落成 quotes-{args.as_of}.json 会让下游按成交额选龙头时用错日期")
     tm.mark("批量报价", f"{(len(all_codes) + quotes.BATCH - 1) // quotes.BATCH} 次请求")
+
+    # 旁路取数，不进 http 客户端的限速队列（CLI 自己的节奏），也不进闸门与打分——
+    # 它只补 data_quality 里那条「全 A 创新高/新低家数」的欠账。失败不中止，
+    # 让覆盖率如实记 missing，比拿别的日子的数糊上去要诚实。
+    print("\n[5.5] 全 A 新高/新低（westock 旁路）")
+    if not westock.available():
+        print("  ⚠ westock CLI 未找到，本期该条记 missing（候选路径与 PATH 都没有）")
+        tm.mark("全A新高新低", "CLI 不可用")
+    else:
+        try:
+            ud = westock.market_updown(args.as_of)
+            pth = westock.save_updown(args.as_of, ud)
+            h, l = ud["high"], ud["low"]
+            print(f"  20 日新高 {h.get('20')} / 新低 {l.get('20')} | "
+                  f"250 日新高 {h.get('250')} / 新低 {l.get('250')}")
+            print(f"  -> {pth.name}（6 个窗口：{'/'.join(sorted(h, key=int))} 日）")
+            tm.mark("全A新高新低", "westock updown")
+        except westock.Unavailable as e:
+            print(f"  ⚠ 未取到：{e}")
+            print("    coverage 里记 missing，闸门与广度不受影响")
+            tm.mark("全A新高新低", "失败")
+        # 涨跌分布只做交叉校验。上游忽略 --date，回溯历史日时会拿到当日数，
+        # 所以只在「当期就是最新已收盘交易日」时取，回看旧日期不碰它。
+        if args.as_of == day.resolve(None):
+            try:
+                cd = westock.changedist()
+                westock.save_changedist(args.as_of, cd)
+                print(f"  交叉校验（westock 涨跌分布）：涨 {cd['up']} / 跌 {cd['down']} / "
+                      f"平 {cd['flat']} / 停 {cd['suspended']}，涨停 {cd['limit_up']}、"
+                      f"跌停 {cd['limit_down']}、两市 {cd['amount_yi']} 亿")
+            except westock.Unavailable as e:
+                print(f"  （交叉校验跳过：{e}）")
+        else:
+            print("  回溯历史日：跳过涨跌分布交叉校验（上游忽略 --date，会拿到当日数）")
 
     print("\n[6] 本地 K 线库")
     store = kline.Store(ROOT / "pipeline" / "cache" / "kline.sqlite")
@@ -224,12 +285,18 @@ def main() -> int:
     p2 = {}
     for c in cand:
         codes = cons.get(c["code"]) or []
-        p2[c["code"]] = (kline.breadth(store, codes, args.as_of, q, calendar=cal)
+        # 报价里带的是「最近一个交易日」，回溯历史日时必须显式告知，否则上涨占比会用错日期
+        p2[c["code"]] = (kline.breadth(store, codes, args.as_of, q, calendar=cal,
+                                       quote_date=quotes.trade_date(q))
                          if codes else {"valid": 0})
     # 缓存有洞的板块必须 fail-closed：宁可承认「P2 不可用」，也不要用拉伸过的窗口判过。
+    # 有效样本 <10 只是同一类问题：2 只成分股的「上涨 100%、新高 50%」是噪音不是广度。
+    # score 的 extra 分支与 build_v16 的「无法判定」都按 10 只卡，run 不卡会出现
+    # 同一只板块在 score 里 gates=2、在 data_quality 里却是「无法判定」的矛盾（11-27 旅游零售Ⅱ 就是 2 只）。
     gate2 = {k: (not v.get("degraded", False)) and not prov_bad
-                and (v.get("up_ratio") or 0) >= 0.55
-                and (v.get("new_high_ratio") or 0) >= 0.08
+                and (v.get("valid") or 0) >= 10
+                and (v.get("up_ratio") or 0) >= th["p2_up"]
+                and (v.get("new_high_ratio") or 0) >= th["p2_new_high"]
              for k, v in p2.items()}
     degrad = {k: v for k, v in p2.items() if v.get("degraded")}
     if degrad:
@@ -257,11 +324,18 @@ def main() -> int:
               f"{n} 条 | 上涨 {(v2.get('up_ratio') or 0) * 100:.1f}% 新高 {(v2.get('new_high_ratio') or 0) * 100:.1f}% | {verdict}")
         rows_out.append({
             "code": k, "name": c["name"],
-            "p1": c["p1"], "p2": gate2.get(k), "p3": c["p3"], "gates": n,
+            # p2 用三态：样本不足 10 只或有缺口时写 None（无法判定），不写 False。
+            # False 意味着「数据够、但没达标」，None 意味着「数据不够、判不了」——
+            # 混用会让同一情境在不同板块上给出两种结论（11-27 黑色家电与保险Ⅱ 都只有 9/5 只样本，
+            # 一个被写成「未过」、一个被写成「无法判定」）。闸门计数仍按 int(bool(p2)) 计，
+            # 两种写法都不通过，不影响 gates。
+            "p1": c["p1"], "p2": (None if ((v2.get("valid") or 0) < 10 or v2.get("degraded"))
+                                  else gate2.get(k)), "p3": c["p3"], "gates": n,
             "p2_degraded": bool(v2.get("degraded")),
             "p2_holes": v2.get("hole_count", 0),
             "days_top10_20": c["days_top10_20"], "consecutive_top10": c["consecutive_top10"],
             "turnover_share_chg_5": c["chg_5"], "turnover_share_pct_250": c["pct_250"],
+            "share_samples": c["samples"],
             "breadth_up_ratio": v2.get("up_ratio"), "new_high_ratio": v2.get("new_high_ratio"),
             "valid": v2.get("valid"),
         })
@@ -282,6 +356,10 @@ def main() -> int:
         "boards_live": len(p["boards"]),
         "boards_stale": p["stale"],
         "market_amount_yi": round((p["market_amount"].get(args.as_of) or 0) / 1e8, 2),
+        # 当期 regime 与生效阈值随 run 一起落盘：报告里的每个闸门判定都能回溯到
+        # 「当时市场是什么状态、用的是什么标准」，而不是只看到一个布尔值。
+        "regime": reg,
+        "thresholds": th,
         "gates": rows_out,
         "passes": passes,
         "p2_degraded": [r["name"] for r in rows_out if r["p2_degraded"]],
@@ -296,9 +374,11 @@ def main() -> int:
         "fetch_policy": fa["policy"],
         "fetch_audit": fa,
     }
+    out[cacheio.META] = cacheio.make_meta(args.as_of, cacheio.RUN_RULE,
+                                          {"panel": pkl}, gates=len(rows_out),
+                                          regime=reg["regime"])
     dest = ROOT / "pipeline" / "cache" / f"run-{args.as_of}.json"
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    cacheio.write_json(dest, out)
 
     print("\n" + "=" * 62)
     print("耗时")

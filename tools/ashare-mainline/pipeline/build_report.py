@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from pipeline import indices, panel  # noqa: E402
+from pipeline import quotes as qmod  # noqa: E402
 
 C = ROOT / "pipeline" / "cache"
 
@@ -195,8 +196,7 @@ def main() -> int:
             return as_of, as_of
         return max(rows, key=lambda x: x[1])[0], rows[-1][0]
 
-    _qp = C / f"quotes-{as_of}.json"
-    _q = json.loads(_qp.read_text(encoding="utf-8")) if _qp.exists() else {}
+    _q, _ = qmod.load(C, as_of)
     _amt = {c: (_q.get(c) or {}).get("amount_yi") or 0 for c in bj_mem}
 
     def stk_amt_rank(code: str) -> int | None:
@@ -260,7 +260,9 @@ def main() -> int:
     # 候选板块成分股去重数（报告里要写，不能沿用上一版的 232）
     # 只认本轮候选板块：cache 里会残留上一轮的 codes-BKxxxx.json，
     # glob 全目录会把已经不在候选池里的板块算进「成分股数量」，也会让下游多拉一批报价。
-    cand_index = json.loads((C / "codes-INDEX.json").read_text(encoding="utf-8"))
+    _ci = C / f"codes-INDEX-{as_of}.json"
+    cand_index = (json.loads(_ci.read_text(encoding="utf-8")) if _ci.exists()
+                  else [f.stem.split("-", 1)[1] for f in C.glob("codes-BK*.json")])
     all_member: set[str] = set()
     for bkc in cand_index:
         f = C / f"codes-{bkc}.json"
@@ -289,9 +291,8 @@ def main() -> int:
 
     # 报价快照只数只算本轮候选成分股：快照文件里会残留上一轮已出局板块的代码，
     # 直接 len() 会把 554 写进 sources，而分析实际只用了其中 485 只。
-    _qp = C / f"quotes-{as_of}.json"
-    n_quotes = (len(set(json.loads(_qp.read_text(encoding="utf-8"))) & all_member)
-                if _qp.exists() else 0)
+    _qn, _ = qmod.load(C, as_of)
+    n_quotes = len(set(_qn) & all_member) if _qn else 0
 
     # sources 的 as_of 与 note 是随期变化的，不能放在静态模板里
     src_note = [
@@ -348,7 +349,8 @@ def main() -> int:
                 {"field": "板块 PE 250 日分位", "reason": "中证指数官网估值分位未取", "fallback": "indices.pe_pct_250 全部写 null"},
                 {"field": "两融余额", "reason": "交易所 T+1 发布，本期未取", "fallback": "写 null，叙事中不使用杠杆数据"},
                 {"field": "全 A 创 20 日新高/新低家数", "reason": "需 5000+ 只个股日线，超出本期取数预算", "fallback": "market_regime.breadth.new_high/new_low 写 null"},
-                {"field": "陆股通持股变动", "reason": "周度披露，10-30 未更新", "fallback": "不使用外资维度"},
+                # 外资维度（陆股通持股变动）已整体移出必需输入：日度净买入 2024-08 起停披露，
+                # 仅剩周度持股变动，不适配日度归因。与 build_v16 的 count-v2 口径一致。
                 {"field": "全市场涨跌家数（{0} 只 / 涨 {1} / 跌 {2}）".format(mkt["total"], mkt["up"], mkt["down"]),
                  "reason": "push2 全市场快照接口（clist）10-31 起连接被 RST，本期 push2 与 82.push2 两个主机各试 1 次均拒，按退避策略不再重试",
                  "fallback": "沿用 10-30 收盘留存快照 market-2026-10-30.json，仅用于 market_regime 的定性描述与 breadth.up_ratio，不进入六因子打分"},
