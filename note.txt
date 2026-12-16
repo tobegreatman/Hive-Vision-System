@@ -4,7 +4,22 @@ pnpm pm2:status    # 查看状态
 pnpm pm2:logs      # 查看日志
 pnpm pm2:restart   # 代码更新后重新加载
 pnpm pm2:stop      # 停止全部
+pnpm pm2:delete    # 从 pm2 列表中移除全部进程
 
+-------------------------------------------------------------------------------------
+依赖坏掉时要执行的操作
+cmd /c rmdir /s /q node_modules
+cmd /c rmdir /s /q server\node_modules
+cmd /c rmdir /s /q packages\contracts\node_modules
+pnpm install
+pnpm pm2:start
+
+-------------------------------------------------------------------------------------
+
+SKILLS:
+	周期定位 - 后续可直接说「更新经济周期定位」触发全流程
+	主线分析 - 后续可直接说「执行主线分析」触发全流程
+	
 -------------------------------------------------------------------------------------
 
 

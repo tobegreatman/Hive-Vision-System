@@ -13,7 +13,12 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     globals: true,
-    include: ['src/**/*.{test,spec}.ts', 'tests/**/*.{test,spec}.ts'],
+    include: [
+      'src/**/*.{test,spec}.ts',
+      'tests/**/*.{test,spec}.ts',
+      // 服务端中间件（限流 / 写守卫）的安全语义也要锁住，靠冒烟跑一遍不算
+      'server/src/**/*.{test,spec}.ts',
+    ],
     restoreMocks: true,
     css: false,
   },

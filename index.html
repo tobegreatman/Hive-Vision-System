@@ -2,6 +2,18 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
+    <!--
+      内容安全策略。必须排在所有会加载资源的标签之前，浏览器只认第一个。
+      - script-src 'self'：页面里不允许任何外部/内联脚本。此前行业资金流走 JSONP
+        直连第三方，等于把这一条彻底废掉；现在上游访问都收口到 /api/feed。
+      - style-src 放开 inline：Vue SFC 与 Three.js 都会注入内联样式。
+      - connect-src 额外放行 ws：Vite 开发态 HMR 用 websocket。
+        若把 VITE_API_ORIGIN 指向独立 API 域名，需要把它补进 connect-src。
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws://localhost:8080 ws://127.0.0.1:8080; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"
+    />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#05070c" />
     <link

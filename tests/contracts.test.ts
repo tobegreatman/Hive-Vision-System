@@ -112,8 +112,10 @@ describe('marketNodeSchema', () => {
     expect(marketNodeSchema.safeParse({ ...valid, id: 'nope' }).success).toBe(false)
   })
 
-  it('rejects changePct beyond the ±30% schema guard', () => {
-    expect(marketNodeSchema.safeParse({ ...valid, changePct: 42 }).success).toBe(false)
+  it('rejects changePct beyond the schema guard (新股首日放宽到 +500%)', () => {
+    expect(marketNodeSchema.safeParse({ ...valid, changePct: 800 }).success).toBe(false)
+    // 真实行情里新股首日可以翻几倍，不能被 ±30% 的旧上限拦成 invalid_response
+    expect(marketNodeSchema.safeParse({ ...valid, changePct: 180 }).success).toBe(true)
   })
 })
 
@@ -138,7 +140,7 @@ describe('market rules', () => {
 
 describe('板块聚合契约（蜂巢第一层）', () => {
   it('BOARD_ORDER 覆盖全部板块，指数打头，保证蜂巢位置稳定', () => {
-    expect(BOARD_ORDER).toEqual(['index', 'main', 'gem', 'star', 'bse'])
+    expect(BOARD_ORDER).toEqual(['index', 'main', 'gem', 'star', 'bse', 'custom'])
     expect(Object.keys(BOARD_LABEL).sort()).toEqual([...BOARD_ORDER].sort())
   })
 
@@ -146,7 +148,8 @@ describe('板块聚合契约（蜂巢第一层）', () => {
     const summary = {
       board: 'gem',
       label: '创业板',
-      count: 3,
+      count: 1411,
+      sampleCount: 60,
       up: 2,
       down: 1,
       limitCount: 0,
@@ -163,6 +166,7 @@ describe('板块聚合契约（蜂巢第一层）', () => {
       board: 'main',
       label: '沪深主板',
       count: 0,
+      sampleCount: 0,
       up: 0,
       down: 0,
       limitCount: 0,
