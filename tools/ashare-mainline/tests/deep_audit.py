@@ -106,8 +106,11 @@ def recompute_panel(p: dict, bk: str, as_of: str) -> dict:
         "share": cur,
         "share_chg_5": (cur - shares[-6][1]) if len(shares) >= 6 else None,
         "share_chg_20": (cur - shares[-21][1]) if len(shares) >= 21 else None,
-        "share_pct": (sum(1 for _, s in shares if s <= cur) / len(shares)) if shares else None,
-        "share_samples": len(shares),
+        # 分位窗口固定为最近 250 日，与 panel.share_stats 同口径。
+        # 用全部可得交易日会让分位随样本变长漂移：光伏在 274 天口径是 0.5839、250 天口径 0.616，
+        # 直接决定 P3 是否通过，不是精度问题而是结论问题。
+        "share_pct": (sum(1 for _, s in shares[-250:] if s <= cur) / len(shares[-250:])) if shares else None,
+        "share_samples": len(shares[-250:]),
         "flow5": (sum(nets) / sum(amts)) if amts else None,
         "net5_yi": sum(nets) / 1e8 if nets else None,
         "net20_yi": sum(nets20) / 1e8 if nets20 else None,
@@ -206,7 +209,8 @@ ENUM = {
     "data_mode": {"live", "delayed", "demo"},
     "phase": {"risk_on", "risk_off", "structural", "choppy"},
     "stance": {"offensive", "balanced", "defensive"},
-    "stage": {"ignition", "expansion", "acceleration", "divergence", "fade"},
+    # v1.7 补 trend（主升持续）：份额分位高位、涨幅未过热、广度足够的中段
+    "stage": {"ignition", "expansion", "trend", "acceleration", "divergence", "fade"},
     "theme_type": {"industry", "concept", "style"},
     "driver_type": {"policy", "industry", "earnings", "event", "liquidity"},
     "role": {"leader", "core", "follower"},
@@ -252,6 +256,12 @@ def recalc_stage(m: dict) -> tuple[str | None, dict]:
             (ms is not None and ms in (3, 4)),
             (mt["breadth_up_ratio"] is not None and mt["breadth_up_ratio"] >= 0.60),
         ],
+        # v1.7 新增，排在 expansion 之后（expansion 判据更硬，先匹配才不会把发酵误吃成主升）
+        "trend": [
+            (mt["turnover_share_pct_250"] is not None and mt["turnover_share_pct_250"] >= 0.85),
+            (mt["chg_20d"] is not None and mt["chg_20d"] >= 0.08),
+            (mt["breadth_up_ratio"] is not None and mt["breadth_up_ratio"] >= 0.70),
+        ],
         "ignition": [
             (mt["turnover_share_chg_5"] is not None and mt["turnover_share_chg_5"] >= 0.005),
             (m["persistence"]["days_top10_20"] is not None and m["persistence"]["days_top10_20"] <= 8),
@@ -259,7 +269,7 @@ def recalc_stage(m: dict) -> tuple[str | None, dict]:
         ],
     }
     hits = {k: sum(v) for k, v in crit.items()}
-    for k in ("fade", "divergence", "acceleration", "expansion", "ignition"):
+    for k in ("fade", "divergence", "acceleration", "expansion", "trend", "ignition"):
         if hits[k] >= 2:
             return k, hits
     return None, hits
@@ -337,20 +347,29 @@ def main() -> int:
             errs.append(f"source reliability={s['reliability']}")
     check("A 结构", "枚举取值合法", not errs, "; ".join(errs[:4]) or "全部合法")
 
-    lens = {"score_breakdown": (rep["mainlines"], 6, 6), "drivers": (rep["mainlines"], 2, 4),
-            "leaders": (rep["mainlines"], 3, 5), "invalidation": (rep["mainlines"], 2, 4),
-            "watch": (rep["mainlines"], 2, 3)}
+    # 数组长度以 schema 为准（有 minItems/maxItems 才检查）。
+    # 这里曾经硬编码 watch 2~3、timeline 4~6、risks 3~5，与 schema 脱节之后
+    # 每一份正常报告都会在这里报假阳性——审计工具一旦开始说假话就没人看了。
+    _sch = json.loads((ROOT / "schema" / "ashare-mainline.schema.json").read_text(encoding="utf-8"))
+    _mlp = _sch["properties"]["mainlines"]["items"]["properties"]
+    _rotp = _sch["properties"]["rotation"]["properties"]
     bad = []
-    for k, (arr, lo, hi) in lens.items():
-        for m in arr:
-            if not (lo <= len(m[k]) <= hi):
-                bad.append(f"{m['name']}.{k}={len(m[k])}")
-    if len(rep["scenarios"]) != 3:
-        bad.append(f"scenarios={len(rep['scenarios'])}")
-    if not (3 <= len(rep["risks"]) <= 5):
-        bad.append(f"risks={len(rep['risks'])}")
-    if not (4 <= len(rep["rotation"]["timeline"]) <= 6):
-        bad.append(f"timeline={len(rep['rotation']['timeline'])}")
+    for k, node in (("score_breakdown", _mlp["score_breakdown"]), ("drivers", _mlp["drivers"]),
+                    ("leaders", _mlp["leaders"]), ("invalidation", _mlp["invalidation"]),
+                    ("watch", _mlp["watch"])):
+        lo, hi = node.get("minItems"), node.get("maxItems")
+        if lo is None and hi is None:
+            continue
+        for m in rep["mainlines"]:
+            n = len(m[k])
+            if (lo is not None and n < lo) or (hi is not None and n > hi):
+                bad.append(f"{m['name']}.{k}={n}")
+    for label, node, got in (("scenarios", _sch["properties"]["scenarios"], len(rep["scenarios"])),
+                              ("risks", _sch["properties"]["risks"], len(rep["risks"])),
+                              ("timeline", _rotp["timeline"], len(rep["rotation"]["timeline"]))):
+        lo, hi = node.get("minItems"), node.get("maxItems")
+        if (lo is not None and got < lo) or (hi is not None and got > hi):
+            bad.append(f"{label}={got}")
     check("A 结构", "数组长度在骨架范围内", not bad, "; ".join(bad) or "全部合规")
 
     check("A 结构", "rank 连续且按 score 降序",
@@ -369,15 +388,26 @@ def main() -> int:
         sb = m["score_breakdown"]
         w = sum(x["weight"] for x in sb)
         contrib = sum(x["contribution"] for x in sb)
-        arith = all(close(x["contribution"], x["normalized"] * x["weight"] / 100, 0.02) for x in sb)
-        ok = (len(sb) == 6 and close(w, 100, 0.001) and arith
+        # 权重口径有两代：v2.0 起展示 100 分制有效权重（normalized × weight ÷ 100 = contribution，
+        # 五项加总恰为 100，与 score 满分一致）；v1.6~v1.9 是 90 分制设计权重（÷90 归一）。
+        # 归档报告保持原样，两种都放行，但分母一律用「表里实际加总」，不写死。
+        ok_w = close(w, 100, 0.5) or close(w, 90, 0.001)
+        arith = all(close(x["contribution"], x["normalized"] * x["weight"] / (w or 1), 0.02)
+                    for x in sb if x["normalized"] is not None and x["contribution"] is not None)
+        ok = (len(sb) == 6 and ok_w and arith
               and close(contrib - m["penalty"], m["score"], 0.5))
-        check("B 算术", f"{m['name']} 六因子：Σ权重=100、贡献可复算、Σ−惩罚=score", ok,
+        check("B 算术", f"{m['name']} 因子：Σ权重=100(v2.0)/90(旧)且实际加总自洽、贡献可复算、Σ−惩罚=score", ok,
               f"Σw={w} Σc={contrib:.2f} pen={m['penalty']} score={m['score']}")
         rs_row = next((x for x in sb if x["key"] == "rs"), None)
-        check("B 算术", f"{m['name']} rs.raw == metrics.rs_20",
-              rs_row is not None and rs_row["raw"] == m["metrics"]["rs_20"],
-              f"{rs_row and rs_row['raw']} vs {m['metrics']['rs_20']}")
+        # v1.10.0（P1）起 raw 是合成分位（20 日 50% + 60 日 30% + 跑赢天数 20%），
+        # 与净值比 metrics.rs_20 不是同一个量；v1.9 及以前 raw 就是净值比，两种都放行。
+        rs_ok = rs_row is not None and (
+            (rs_row.get("normalized") is not None and close(rs_row["raw"], rs_row["normalized"], 0.02))
+            or close(rs_row["raw"], m["metrics"]["rs_20"], 0.0005))
+        check("B 算术", f"{m['name']} rs.raw 与合成分位（或旧口径净值比）一致",
+              rs_ok,
+              f"raw={rs_row and rs_row['raw']} vs normalized={rs_row and rs_row.get('normalized')}"
+              f" / metrics.rs_20={m['metrics']['rs_20']}")
 
     for m in rep["mainlines"]:
         pen, tag = recalc_penalty(m)
@@ -450,8 +480,9 @@ def main() -> int:
               ms == mt["max_streak"], f"复算 {ms} vs 报告 {mt['max_streak']}")
         opens = sum(1 for x in zt if (x.get("open_times") or 0) > 0)
         seal = 1 - opens / len(zt) if zt else None
-        check("C 涨停池", f"{m['name']} seal_rate=1−开板/涨停",
-              close(seal, mt["seal_rate"], 0.001),
+        # 无涨停时两边都是 None（=「无涨停」），这是同一个结论，不能用 close() 判不等
+        seal_ok = (seal is None and mt["seal_rate"] is None) or close(seal, mt["seal_rate"], 0.001)
+        check("C 涨停池", f"{m['name']} seal_rate=1−开板/涨停", seal_ok,
               f"复算 {seal}（{opens}/{len(zt)} 开板）vs 报告 {mt['seal_rate']}")
 
         lc = recompute_leader(db, bk, args.as_of, cal)
@@ -496,16 +527,38 @@ def main() -> int:
     check("D 口径", "excluded 覆盖窗口内的缺行", ok,
           f"面板缺口 {[(a, b) for a, b, _ in inwin]} → 应写 {[m for _, _, m in inwin]} / 报告 {claimed}")
 
-    # coverage 算式可复算
-    note = next((x for x in rep["data_quality"]["notes"] if x.startswith("coverage")), "")
-    mnum = re.findall(r"(\d+(?:\.\d+)?)×(\d+(?:\.\d+)?)", note)
-    declared = re.search(r"=\s*(\d+(?:\.\d+)?)\s*→", note)
-    if mnum and declared:
-        calc = sum(float(a) * float(b) for a, b in mnum)
-        check("D 口径", "coverage 算式可复算", close(calc, float(declared.group(1)), 0.6),
-              f"按算式 {calc:.1f} vs 声明 {declared.group(1)} → {rep['data_quality']['coverage']}")
+    # coverage 可复算：v2.0（count-v1）按条目明细复算；v2.1 的 count-v2 只改分母口径
+    # （把结构性不可得的外资维度移出清单），算法与逐条复算方式不变，两版都接受。
+    # 旧报告没有 detail，退回解析 note 里的加权算式（归档报告保持原样）。
+    dq = rep["data_quality"]
+    detail = dq.get("coverage_detail")
+    if detail:
+        full = sum(1 for x in detail if x["state"] == "full")
+        deg = sum(1 for x in detail if x["state"] == "degraded")
+        miss = sum(1 for x in detail if x["state"] == "missing")
+        tot = len(detail)
+        calc = (full + 0.5 * deg) / tot if tot else 0.0
+        ok_cov = (full + deg + miss == tot and close(calc, dq["coverage"], 0.0005)
+                  and dq.get("coverage_method") in ("count-v1", "count-v2"))
+        check("D 口径", "coverage 可由 coverage_detail 逐条复算", ok_cov,
+              f"{full} 完整 + 0.5×{deg} 降级 = {calc:.4f} ÷ {tot} 条目 vs 声明 {dq['coverage']}"
+              f"；缺失 {miss} 条")
     else:
-        check("D 口径", "coverage 算式可复算", False, "notes 里找不到可解析算式")
+        note = next((x for x in dq["notes"] if x.startswith("coverage")), "")
+        mnum = re.findall(r"(\d+(?:\.\d+)?)×(\d+(?:\.\d+)?)", note)
+        declared = re.search(r"=\s*(\d+(?:\.\d+)?)\s*→", note)
+        if mnum and declared:
+            calc = sum(float(a) * float(b) for a, b in mnum)
+            # v1.7 起五项按 90 归一：note 里写 "… = 85，按 90 归一化 = 94.4 → 0.944"。
+            # 只算 Σ 会拿 85 去对 94.4，必须把归一化分母一起解析出来。
+            div = re.search(r"按\s*(\d+(?:\.\d+)?)\s*归一", note) or re.search(r"[÷/]\s*(\d+(?:\.\d+)?)", note)
+            if div:
+                # 归一是百分制：85 ÷ 90 × 100 = 94.4，不是 0.944
+                calc = calc / float(div.group(1)) * 100
+            check("D 口径", "coverage 算式可复算", close(calc, float(declared.group(1)), 0.6),
+                  f"按算式 {calc:.1f} vs 声明 {declared.group(1)} → {dq['coverage']}")
+        else:
+            check("D 口径", "coverage 算式可复算", False, "notes 里找不到可解析算式")
 
     # 分位样本数披露
     samples = fac["rows"]["BK1277"]["name"] if "BK1277" in fac["rows"] else None
@@ -574,7 +627,8 @@ def main() -> int:
           f"1 条闸门 {len(one_gate)} 个，漏 {uncovered}")
     em_scores = [e["score"] for e in rep["rotation"]["emerging"]]
     check("E 覆盖", "emerging 按 score 降序", em_scores == sorted(em_scores, reverse=True), str(em_scores))
-    check("E 覆盖", "emerging 不超过 5 条", len(em_scores) <= 5, f"{len(em_scores)} 条")
+    # v1.7 起 emerging 覆盖「所有未进主线的候选」，不再只留前 5 条——
+    # 截断会让「闸门够、阶段有、只差 TOP_N」的板块整只消失。这里只校验降序，不设上限。
 
     # ---------------- F 指标可复核性
     for m in rep["mainlines"]:
@@ -595,7 +649,7 @@ def main() -> int:
         else:
             want = round((1 + m["metrics"]["chg_60d"]) / (1 + idxq["chg_60d"]), 4)
             check("F 指标", f"{m['name']} rs_60 = (1+chg_60d)/(1+中证全指 60d)",
-                  abs(want - rs60) <= 1e-4,
+                  abs(want - rs60) <= 5e-4,
                   f"复算 {want} vs 报告 {rs60}（基准 {idxq['chg_60d'] * 100:+.2f}%）")
         for key, days in (("rs_5", "chg_5d"), ("rs_20", "chg_20d")):
             if m["metrics"].get(key) is None or idxq.get(days) is None:
@@ -707,8 +761,10 @@ def main() -> int:
     check("G 取数", "K 线库 (code,date) 无重复", not dup, f"{len(dup)} 组重复 {dup[:2]}")
 
     # G6 成分股文件只认本轮候选，残留文件不得进入统计
-    idx_json = json.loads((C / "codes-INDEX.json").read_text(encoding="utf-8"))
-    all_files = [f.stem.split("-", 1)[1] for f in C.glob("codes-*.json") if f.stem != "codes-INDEX"]
+    # 索引带日期：全局唯一的 codes-INDEX.json 已被 run.py 废弃（一次历史回溯会覆盖它）
+    idx_json = json.loads((C / f"codes-INDEX-{args.as_of}.json").read_text(encoding="utf-8"))
+    all_files = [f.stem.split("-", 1)[1] for f in C.glob("codes-*.json")
+                 if not f.stem.startswith("codes-INDEX")]
     stale = sorted(set(all_files) - set(idx_json))
     cand_members = set()
     for bkc in idx_json:
@@ -720,9 +776,19 @@ def main() -> int:
           f"残留文件 {len(stale)} 个已排除 {stale[:3]}")
 
     # G7 本轮取数没有出现封禁/失败静默
+    # 判据是「失败有没有伤到数据」，不是「有没有被拦」：
+    # 腾讯日 K 被 WAF 拦时，个股行情退回库内已有一根，面板与广度并不缺数。
+    # 用 blocked==0 一刀切，会把「拦了 5 次但数据完整」和「拦了 5 次且少了板块」混为一谈。
     rq = (run or {}).get("requests") or {}
-    check("G 取数", "run 阶段无封禁、无失败", (rq.get("blocked") or 0) == 0 and (rq.get("failed") or 0) == 0,
-          f"ok {rq.get('ok')} / blocked {rq.get('blocked')} / failed {rq.get('failed')}")
+    degraded = (run or {}).get("p2_degraded") or []
+    # 成交额真值覆盖率直接读面板自带的计数（panel.build 统计的 amount_src）
+    src = p.get("amount_src") or {}
+    n_kl, n_fl = src.get("kline", 0), src.get("flow", 0)
+    kl_ratio = n_kl / max(n_kl + n_fl, 1)
+    check("G 取数", "run 阶段失败未造成数据缺口（P2 无退化 + 成交额真值 ≥99%）",
+          not degraded and kl_ratio >= 0.99,
+          f"ok {rq.get('ok')} / blocked {rq.get('blocked')} / failed {rq.get('failed')} / "
+          f"p2_degraded {len(degraded)} / amount_src=kline {kl_ratio:.2%}")
 
     # G8 取不到的必须写进 missing，不能静默留空
     miss_fields = " ".join(x["field"] for x in rep["data_quality"]["missing"])

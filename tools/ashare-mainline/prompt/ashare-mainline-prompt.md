@@ -22,7 +22,7 @@
 |---|---|---|
 | `{{AS_OF}}` | 基准交易日（YYYY-MM-DD，须为交易日） | 最近一个已收盘交易日 |
 | `{{UNIVERSE}}` | 股票池 | 全 A，剔除 ST、退市整理、上市不足 60 日 |
-| `{{TOP_N}}` | 输出主线数量目标（闸门合格数不足时如实少写，最少 1 条） | 3～5 |
+| `{{TOP_N}}` | 输出主线数量目标（闸门合格数不足时如实少写，最少 1 条） | 3～8 |
 | `{{RISK_PROFILE}}` | 使用者风险偏好 | 中性 |
 | `{{DATA_SOURCES}}` | 可用数据源（若为空则按 §5 自选） | §5 P0 层 |
 | `{{OUTPUT_WRAP}}` | 是否包代码围栏：`plain`（纯文本直出）/ `fence`（包一层 ```json，需复制按钮时） | `plain` |
@@ -45,7 +45,7 @@
 
 > `turnover_share_pct_250` 同时用于 §3 P3 准入与 §6 R1/R2 惩罚：入榜门槛与扣分是两件事，不重复计分。
 
-> **判断权重 ≠ 打分权重**：上表仅表示证据分量，不进入 §6 `score`；`score` 只由六因子 `normalized × weight` 决定。
+> **判断权重 ≠ 打分权重**：上表仅表示证据分量，不进入 §6 `score`；`score` 只由五项因子 `normalized × weight ÷ 100` 决定（`narrative` 权重为 0，见 §6）。
 
 **窗口落地规则**
 
@@ -65,8 +65,10 @@
 | 编号 | 检验 | 量化阈值 | 用哪些字段验算 |
 |---|---|---|---|
 | **P1 持续性** | 20 日内进入涨幅前 10 名的天数 | ≥ 6 天（30%），且最近连续 ≥ 2 天 | `persistence.days_top10_20 ≥ 6` **且** `persistence.consecutive_top10 ≥ 2` |
-| **P2 广度** | 板块内上涨家数占比 与 创 20 日新高家数占比 | 上涨占比 ≥ 55% 且新高占比 ≥ 8% | `metrics.breadth_up_ratio ≥ 0.55` **且** `metrics.new_high_ratio ≥ 0.08` |
-| **P3 量能** | 成交额占全 A 比重 的 5 日变化 与 250 日分位 | Δ ≥ +0.5pct 且 分位 ≥ 60 | `metrics.turnover_share_chg_5 ≥ 0.005` **且** `metrics.turnover_share_pct_250 ≥ 0.60` |
+| **P2 广度** | 板块内上涨家数占比 与 创 20 日新高家数占比 | 按当期 regime：上涨占比 ≥ `thresholds.p2_up` 且新高占比 ≥ `thresholds.p2_new_high`（中档 55% / 8%） | `metrics.breadth_up_ratio ≥ thresholds.p2_up` **且** `metrics.new_high_ratio ≥ thresholds.p2_new_high` |
+| **P3 量能** | 成交额占全 A 比重 的 5 日变化 与 份额分位（窗口 = min(样本, 250) 日） | Δ ≥ `thresholds.p3_share_chg_5`（中档 +0.5pct）且 分位 ≥ 60，样本 <120 日不参与 | `metrics.turnover_share_chg_5 ≥ thresholds.p3_share_chg_5` **且** `metrics.turnover_share_pct_250 ≥ 0.60`；`metrics.share_samples ≥ 120` |
+
+阈值不是固定值：`run` 会先按基准 20 日收益、板块上涨占比、当日成交额÷20 日均额投票判 `risk_on / neutral / risk_off`，三档阈值写在 `cache/regime-<as_of>.json` 与 `score.thresholds`。**写文案时必须引用当期值，不得照抄中档数字**。P1 天数与份额分位是横截面口径，不随 regime 变。
 
 **判定（只管准入，不管阶段）**：三条中 **≥2 条成立** → 可进 `mainlines`（`stage` 仍须由 §4 赋值）；**仅 1 条成立** → 可进榜，但 `stage_confidence ≤ 0.5`，且不得标 `acceleration`（若 §4 判出 `acceleration`，降记为 `expansion` 并在 `score_breakdown` 之外的说明里写明「仅 1 条闸门成立」）；**0 条成立** → 不得进入 `mainlines`，只能进入 `rotation.emerging`。
 
@@ -81,8 +83,9 @@
 1. **单一真源**：同一份报告的 `metrics` / `persistence` 必须取自**同一面板、同一板块粒度、同一横截面**。默认粒度 = 行业板块单板块；不得把「白酒+休闲」等集群口径的份额、拥挤度、新高占比填进单板块主线。确需集群口径，只在 `rotation` 定性描述中使用，并在 `notes` 写明哪几个数来自集群、与单板块差多少。
 2. **P1 横截面**：按参与排名的**全部板块**取绝对前 10 名（通常 100～160 个），并在 `window.rules` 写明本期板块数与剔除数；横截面只纳入 20 日窗口完整可算的板块，历史不足的剔除。不得一边用 128 个板块排名、一边用 9 个板块做百分位却不标注样本数。
 3. **P2 定义**：`new_high_ratio` = 当日收盘价高于**前 20 个交易日（不含当日）最高收盘价**的成分股数 ÷ 该板块**有 ≥21 日 K 线**的成分股数。成分股覆盖率 <80% 或样本 <10 只时 P2 记「无法判定」，并在 `missing` 写明缺哪个板块的 K 线。
+   **P2 的计算范围（不是欠账）**：P2 只对 `run` 的 P1/P3 候选（8 个）与 `extra` 的近失板块计算，**不做 128 板块全样本补算**。理由是上界可证：一条板块要凑够两条闸门必须先有 P1 或 P3，而 `run` 已对全部板块穷举 P1/P3（128 个里只有 8 个过其一），其余板块 P1、P3 双双为假、闸门数上限 1 条，P2 算不算都改变不了「过两条闸门的板块有几个」。2026-12-10 曾有一版 `p2full` 做全样本补算（5659 只 × 21 根日线、约 40 分钟），实测多闸门板块一条未变，模块已删除。因此 `coverage_detail` 的「全部板块 P2 覆盖」记 `full`，`data_quality.missing` 里不再有该条，正文按「其余 N 个板块闸门上限 1 条」表述，**不得**写成「P2 未覆盖」的降级或欠账。
 4. **原始精度比较**：`turnover_share_chg_5` 等阈值按 4 位小数比较（0.4974 < 0.005 判负），**不得先四舍五入到 0.50 再判过**。任一指标距阈值相对幅度 <5% 时，在 `notes` 标注「边界值」并同时写出另一口径的结果。
-5. **穷举与措辞**：写「唯一 / 只有 / 仅 / 全部」之前，必须对同一口径的**全部板块**算完 P1/P2/P3；只要有一个板块的 P2 未计算，只能写「在已完整计算 P2 的 N 个板块中」。不得用「只有 A 过两道闸门」概括「A 过 P2+P3、B 过 P1+P2」这种并列事实。
+5. **穷举与措辞**：写「唯一 / 只有 / 仅 / 全部」之前，必须对同一口径的**全部板块**算完 P1/P3；P2 按 §3 只算候选与近失，但必须给出「未算 P2 的板块 P1、P3 均为假、闸门上限 1 条」这个上界论证与具体板块数，才可以说「过两条闸门的板块只有 N 个」。**不得**把「未算 P2」当成无法下结论的理由反复挂账。不得用「只有 A 过两道闸门」概括「A 过 P2+P3、B 过 P1+P2」这种并列事实。
 6. **过闸门但阶段不可判定**：通过 ≥2 条闸门、但 §4 因判据不足无法赋值 `stage` 的板块，**不得进入 `mainlines`**（schema 的 `stage` 不允许 null），改列 `rotation.emerging`，`signal` 写「P1/P2 通过，阶段判据不足 2 项」。
 7. **闸门矩阵**：`data_quality.notes` 必须有一条 `板块 | P1 | P2 | P3 | 闸门命中 | 阶段命中 | stage` 摘要，覆盖所有通过 ≥1 条闸门的板块；`headline`、`core_thesis`、`points`、`risks` 与它不得互相矛盾。
 
@@ -98,11 +101,11 @@
 
 | 阶段 | 枚举值 | 盘面特征 | 量化阈值（满足 2 项以上） | 验算字段 |
 |---|---|---|---|---|
-| 启动 | `ignition` | 首次放量、龙头初现、广度快速抬升 | 份额 Δ5 ≥ +0.5pct；**近期才进前十**（`days_top10_20 ≤ 8`）；涨停 2～5 家 | `turnover_share_chg_5 ≥ 0.005`；`persistence.days_top10_20 ≤ 8`；`limit_up_count` ∈ [2,5] |
-| 发酵 | `expansion` | 梯队完整、扩散加速、轮动补涨 | 份额分位 60～85；涨停 ≥5 家；连板高度 3～4；上涨占比 ≥60% | `turnover_share_pct_250` ∈ [0.60,0.85]；`limit_up_count ≥ 5`；`max_streak` ∈ [3,4]；`breadth_up_ratio ≥ 0.60` |
-| 加速 | `acceleration` | 龙头加速、情绪高潮、成交占比飙升 | 20 日涨幅 >25%；拥挤分位 >85；封板率 >75% | `chg_20d > 0.25`；`crowding_pct > 0.85`；`seal_rate > 0.75` |
+| 启动 | `ignition` | 首次放量、龙头初现、广度快速抬升 | 份额 Δ5 ≥ `thresholds.ignition_share_chg_5`；**近期才进前十**（`days_top10_20 ≤ 8`）；涨停 2～5 家 | `turnover_share_chg_5 ≥ thresholds.ignition_share_chg_5`；`persistence.days_top10_20 ≤ 8`；`limit_up_count` ∈ [2,5] |
+| 发酵 | `expansion` | 梯队完整、扩散加速、轮动补涨 | 份额分位 60～85；涨停 ≥ `thresholds.expansion_limit_up`；连板高度 3～4；上涨占比 ≥ `thresholds.expansion_up` | `turnover_share_pct_250` ∈ [0.60,0.85]；`limit_up_count ≥ thresholds.expansion_limit_up`；`max_streak` ∈ [3,4]；`breadth_up_ratio ≥ thresholds.expansion_up` |
+| 加速 | `acceleration` | 龙头加速、情绪高潮、成交占比飙升 | 20 日涨幅 > `thresholds.accel_chg_20`；拥挤分位 >85；封板率 >75% | `chg_20d > thresholds.accel_chg_20`；`crowding_pct > 0.85`；`seal_rate > 0.75` |
 | 分歧 | `divergence` | 高位放量滞涨、梯队断层、断板率升 | 5 日涨幅 < 20 日涨幅/4；份额分位 >90；连板高度回落 ≥2 级 | `chg_5d < chg_20d / 4`；`turnover_share_pct_250 > 0.90`；`max_streak_prev - max_streak ≥ 2` |
-| 退潮 | `fade` | 缩量下跌、龙头破位、资金撤离 | 份额 Δ20 < −0.5pct；龙头 5 日跌幅 >8%；上涨家数占比 <45% | `turnover_share_chg_20 < -0.005`；`leader_chg_5d < -0.08`；`breadth_up_ratio < 0.45` |
+| 退潮 | `fade` | 缩量下跌、龙头破位、资金撤离 | 份额 Δ20 < `thresholds.fade_share_chg_20`；龙头 5 日跌幅 > `abs(thresholds.fade_leader_chg_5d)`；上涨家数占比 < `thresholds.fade_up` | `turnover_share_chg_20 < thresholds.fade_share_chg_20`；`leader_chg_5d < thresholds.fade_leader_chg_5d`；`breadth_up_ratio < thresholds.fade_up` |
 
 **阶段冲突的裁决顺序（重要）**：一条主线可能同时满足多个阶段的条件（例如 `crowding_pct 0.92` 同时命中 `acceleration` 的「拥挤 >85」和 `divergence` 的「分位 >90」）。此时按 **`fade` → `divergence` → `acceleration` → `expansion` → `ignition`** 的顺序取第一个满足 ≥2 项的阶段——**越靠后的阶段优先级越高**，因为它描述的是更晚发生的状态。不允许「挑一个看起来最像的」，必须按顺序判。
 
@@ -177,17 +180,23 @@
 1. **禁止编造**。取不到就写 `null`，并在 `data_quality.missing` 中写明 `{field, reason, fallback}`。
 2. **禁止 0 填充**——0 与 null 在金融数据里含义完全不同。
 3. 降级顺序：精确值 → 代理指标 → 该因子记 0 并放大其余权重（**保留 6 行，不删字段**，具体做法见 §6「因子缺失时的权重处理」，并在 `data_quality.notes` 注明）。
-4. **已停止披露的指标不得使用**：沪深港通自 2024-08 起不再披露日度净买入/实时额度余额，仅有收盘后成交总额与港交所持股变动。**禁止**在日度因子里使用「北向净流入」；如需外资维度，改用「陆股通持股变动（周度）」并标注低频。
+4. **已停止披露的指标不得使用，外资维度整体不纳入**：沪深港通自 2024-08 起不再披露日度净买入/实时额度余额，仅剩收盘后成交总额与港交所持股变动（周度）。前者只有总额、无净买方向，后者为周频，都不适配日度归因。**禁止**在日度因子里使用「北向净流入」；也**不要**再用「陆股通持股变动」占位必需输入——该条已从 `count-v2` 的覆盖度分母移出，不再记为 `missing`。报告如需提及外资，只能作定性说明，不得构造因子、不得计入覆盖度。
 5. 资金流为**算法测算值**（按单笔金额分档推断），必须在 `data_quality.notes` 标注口径，权重不得超过 10%，其来源 `reliability` 不得标 `high`（最高 `medium`）。
 6. **计数须与面板一致**：写进 `sources[].note` 或 `notes` 的任何计数（如「3 个板块成分完整」）必须与面板实测一致，并同时给出分母（例：`19 个名单中 9 个完整可取、7 个覆盖 ≥80%`）。
 7. **样本不足要写明**：`turnover_share_pct_250`、`crowding_pct`、`pe_pct_250` 的实际样本 <250 日时，`notes` 写明「分位基于 N 个交易日」；不得在正文声称「250 日分位」而不加限定。
+8. **`pe_pct_250` 的真实口径是「近 52 周」**：该字段由 iFinD「市盈率(PE,TTM)分位数」补（见 `pipeline/index_pe.py`），服务端窗口固定为「截止日 52 周前 → 最新」，约 243~245 个交易日，与 250 交易日差 2~3%。因此：字段名沿用 `pe_pct_250` 只为兼容骨架，**一切对外表述必须写「近 52 周分位」**，不得写成「250 日分位」；量纲为 0~1（`0.2265` = 22.65 分位），由 `index_pe` 统一从 0~100 转换，下游不得再除 100。该维度只描述估值位置，**不进打分、不进 P1/P2/P3 闸门、不参与 R1/R2 惩罚**。板块级（128 个）估值分位不在必需输入清单内——补它需先建申万↔东财映射，属维度扩容而非当期欠账。
+9. **涨跌家数禁止称「交易所官方口径」**：上交所只统计沪市、深交所只统计深市、北交所只统计北交所，**不存在「全 A 官方合计」**，该口径本身是伪命题。正文与 `missing` 一律不得出现「交易所官方口径」字样。现行做法是：新浪全 A 快照本地统计为主口径，用 westock `market-overview --type updown`（同花顺独立聚合、同法不同样本）做**全样本**比对，阈值「上涨家数差 ≤20 只且总数差 ≤1%」；通过则记 `full` 并写明两源数字与差值，不通过记 `degraded` 并说明需人工复核。这与「抽 17 只用腾讯核字段」是两层校验：前者验「5500 只汇总成家数」这一步，后者只验抓数，二者不可互相替代，也不得用抽样冒称全样本。
 
 ### 取数预算与限流（硬约束）
 
 1. **增量缓存**：260 日历史只回补一次，按 `(数据集, 代码, 日期)` 落本地缓存（SQLite/Parquet）；每日只追加 1 根新 bar，已有日期不得重复请求；命中情况写入 `data_quality.sources[].note`。
 2. **批量与限流**：当日全板块快照用一次列表请求取全，历史 K 线才逐板块请求；间隔 1.5～2 秒、≤30 次/分钟并加抖动；17:30 后取数，盘中不轮询。
 3. **退避与预算**：429/403/5xx 按 2s→4s→8s 退避，最多 3 次，仍失败写 `null` 记入 `missing`；单份报告硬上限 60 次，超限停止并如实记录；禁止逐只扫描全市场个股，官方源优先。
-4. **覆盖率口径（必须写算式）**：`coverage` = Σ(因子权重 × 数据状态系数) / 100；状态系数：真实取数 = 1.0，代理/自建估算 = 0.5，`null` = 0。非打分字段缺失不计入 `coverage`，但必须写入 `missing`。`notes` 必须给出可复算的算式，例：`coverage = (25+20+20+15)×1.0 + 10×0.5 = 85 → 0.85`。不得凭印象写 0.83 这类无法复算的数。
+4. **覆盖率口径（count-v2，必须可复算）**：`coverage` 按**必需输入条目**计数，不看打分权重——权重加权口径的分母会随版本漂移（叙事分移出总分时分母 100→90，同一个分子 85 从 85% 变成 94.4%，涨的分全来自记账），读者无法复算。每条目状态为 `full`（= 1） / `degraded`（有值但口径被替代或打折，= 0.5） / `missing`（= 0），`coverage = (完整条数 + 0.5 × 降级条数) ÷ 条目总数`。逐条状态写进 `data_quality.coverage_detail`（`group` / `field` / `state` / `evidence`），`coverage_method` 写 `"count-v2"`。
+   **`count-v2` 与 `count-v1` 的唯一差别**：把「结构性不可得」的条目移出分母，不再占位一条恒为 `missing` 的记录。当前仅有 1 条属于此类——外资维度（陆股通持股变动）：日度净买入自 2024-08 停披露、仅剩周度持股变动，不适配日度归因。故分母由 26 降为 25。
+   **留在分母里的 `missing` 不得以此为由剔除**：板块 PE 250 日分位（中证指数官网未取）、两融余额（当期取数失败）都属于「这期没做到」，是真实欠账，留在分母才有改进压力；把它们移出分母等于把分数做上去而不是把事做了。
+   **新高/新低家数自 v1.10 起可补，不再算结构性不可得**：走 westock 旁路（`pipeline/westock.py`，`market-overview --type updown`，六个窗口一次取全），只在 CLI 不可用或当日失败时记 `missing`——「需全市场 K 线库、超出取数预算」这个理由已经不成立。同理，板块日线在 push2his 被 WAF 拦掉时可改用 westock 板块 K 线兜底（`amount_src="westock"`，该条记 `degraded`），不得再默认写「面板无日线真值」。
+   `notes` 给出算式与分母来源，例：`coverage = 19 条完整 + 0.5×3 条降级 = 20.5 分，÷ 25 条必需输入 = 0.8200（分母 25 = count-v1 的 26 条 − 1 条结构性不可得）`。不得凭印象写 0.83 这类无法复算的数；`count-v1` 报告与本期不可比。
 
 ---
 
@@ -199,14 +208,21 @@ score = Σ ( normalized_i × weight_i ) − penalty
 
 | 因子 key | 含义 | 权重 | 归一化方法 |
 |---|---|---|---|
-| `rs` | 相对强度：`(1+板块 N 日收益) ÷ (1+基准 N 日收益)` 的净值比（1.0 = 同步，负收益下方向仍正确） | 25 | 该比值在全 A 板块中的横截面百分位 0～100 |
-| `persistence` | 趋势持续性：前 10 天数、连续天数、60 日方向一致性 | 20 | 三子项均值百分位 |
-| `volume` | 量能聚集：成交额份额 及其 5 日变化 | 20 | 分位 × 0.6 + Δ 分位 × 0.4 |
-| `breadth` | 扩散度：上涨占比、新高占比、涨停家数 | 15 | 三项横截面百分位按 0.4 / 0.35 / 0.25 加权 |
-| `fundflow` | 资金流：5 日 / 20 日主力净额（测算） | 10 | `flow_ratio = N 日净额 ÷ 同期成交额` 的百分位（流通市值不可得时用此口径） |
-| `narrative` | 叙事与催化：政策/产业/业绩的可验证证据强度 | 10 | 见下方分档表 |
+| `rs` | 相对强度：`(1+板块 N 日收益) ÷ (1+基准 N 日收益)` 的净值比（1.0 = 同步，负收益下方向仍正确） | 27.78 | 该比值在全 A 板块中的横截面百分位 0～100 |
+| `persistence` | 趋势持续性：前 10 天数、连续天数、60 日方向一致性 | 22.22 | 三子项均值百分位 |
+| `volume` | 量能聚集：成交额份额 及其 5 日变化 | 22.22 | 分位 × 0.6 + Δ 分位 × 0.4 |
+| `breadth` | 扩散度：上涨占比、强势股占比（≥5%）、涨停占比 | 16.67 | 三项同分母（当日全部板块）的横截面百分位按 0.40 / 0.35 / 0.25 加权；新高占比只作 P2 闸门 |
+| `fundflow` | 资金流：5 日 / 20 日主力净额（测算） | 11.11 | `flow_ratio = N 日净额 ÷ 同期成交额` 的百分位（流通市值不可得时用此口径） |
+| `narrative` | 叙事与催化：政策/产业/业绩的可验证证据强度 | **0** | 见下方分档表；只标注与边界裁决，不进算术 |
 
-`normalized` 是 0～100 的百分位，`contribution = normalized × weight / 100`，六项 `weight` 合计 100。
+`normalized` 是 0～100 的百分位，`contribution = normalized × weight ÷ 100`。**`weight` 直接写 100 分制的有效权重**：五项加总恰好等于 100，与 `score` 满分一致（设计比例仍是 25:20:20:15:10，除以 90 再放大到 100）。这样做的理由：若照抄设计权重 25，读者拿 `normalized × weight` 去验算 `contribution` 永远对不上——那个 ÷90 只存在于代码里，报表上不可见（v1.7~v1.9 的旧报告就是 90 分制口径，与本期不可比，页面体检对两种都放行）。
+
+**`narrative` 为什么权重 0**：它是人工判定的，一旦进入算术总分，排序就取决于「谁被评得细」而不是「谁的资金与价格更强」。v1.7 之前它只写给已入榜的板块，于是形成「先入榜 → 再打分 → 分数看起来该入榜」的自我确认。现在它有两个、且仅有两个用途：
+
+1. **TOP_N 边界裁决**：第 N 名与第 N+1 名的 `score` 分差 **< 1.0** 时，`narrative` 高者取得第 N 席（只换座次，不改分数）。分差 ≥1.0 时分数已能区分，不裁决。
+2. **emerging 标注**：`narrative ≥ 85` 但只通过 1 条闸门的板块，在 `rotation.emerging[].signal` 前加「【叙事 N，仅差一条闸门】」。它不改变排序。
+
+裁决结果必须写进 `rotation.tie_break`（未触发也要写，含 `applied: false` 与原因），否则读者无法判断「第 N 名是不是靠叙事分进来的」。
 
 **`rs` 基准与算法**：基准固定为中证全指 `000985.CSI`；取不到时用沪指代理并在 `notes` 写明，`rs_5/20/60` 必须同基准。**禁止**把「板块涨幅 ÷ 基准涨幅」的字面除法当算法——负收益时它会翻转符号。
 
@@ -214,20 +230,23 @@ score = Σ ( normalized_i × weight_i ) − penalty
 
 **`turnover_share` 分母**：优先用全市场（沪+深）成交额；只能用板块合计代理时，在 `notes` 写明代理与误差（例：128 板块合计 16877 亿 vs 全市场 16745 亿，+0.8%）。
 
-**`rs` 的 `raw` 填什么**：填 `metrics.rs_20` 本身（比值，如 `1.213`），不填超额收益百分点。`raw` 与 `metrics.rs_20` **必须是同一个数**，页面会拿它们对照。
+**`rs` 的 `raw` 填什么**：填合成分位（0～100，如 `78.28`），即 `score` 缓存里该板块的 `rs` / `rs_detail.blend`；三项分项在 `rs_detail.parts`（`rs_20` / `rs_60` / `beat_20` 各自的横截面分位）与 `rs_detail.rs_20_ratio`（净值比，只展示）。`raw` 与 `score.rows[].rs` **必须是同一个数**；`metrics.rs_20` 不再是 `raw`。
 
 **`narrative` 的归一化（可执行分档，不要再写「凭经验给分」）**
 
 1. 基础分（按 `drivers` 里**可验证**的条数，`verified !== true` 的不计）：0 条 → 0；1 条 → 40；2 条 → 60；3 条 → 75；≥4 条 → 85。
-2. 来源加分（只取**最高**等级的一条，不叠加）：官方原文 +15；公司公告 +10；主流财经媒体 +5；卖方研报 +0；社媒传闻 −10。
-3. `normalized = min(100, max(0, 基础分 + 来源加分))`，并在 `note` 写成 `3 条可验证证据(75) + 官方原文(+15) = 90`。
+2. 来源加分（只取**最高**等级的一条，不叠加）：官方原文 +15；公司公告 +10；主流财经媒体 +5；卖方研报 +0；**自有数据复算 +0**（板块行情、资金流、涨停池——可验证但不属于外部叙事）；社媒传闻 −10。
+3. `normalized = min(100, max(0, 基础分 + 来源加分))`，并在 `note` 写成 `3 条可验证证据(75) + 公司公告(+10) = 85`。
+4. **`score_breakdown.narrative.raw` 填证据条数**（整数），`normalized` 填上式的分数，`weight = 0`、`contribution = 0`。
+5. **`evidence` 必须等于该主线 `drivers` 里 `verified === true` 的条数**。两者不一致时流水线拒绝组装：改文案就要同步改台账，反之亦然。要写 3 条证据就写 3 条 `verified` 驱动。
+6. **未评 ≠ 0 分**。本轮没有登记证据时，`narrative` 一律写 `null`（`raw`/`normalized` 同步为 `null`），不得写 0——0 的含义是「有 0 条可验证证据」，与「没人评」是两件事。`rotation.emerging[].narrative` 同样写 `null` 而不是 0。
 
 **因子缺失时的权重处理（固定 6 项，不删行）**
 
 某项因子的底层数据取不到时：
 
 1. `score_breakdown` **仍然保留 6 行**，缺失那行 `normalized = 0`、**`weight = 0`**、`contribution = 0`，`note` 写「数据缺失，已从权重中剔除」。
-2. 其余五项 `weight` 按原比例放大，使 `Σ weight = 100`（例如缺 `fundflow`：25/20/20/15/10 → 27.8/22.2/22.2/16.7/11.1，保留 1 位小数并保证合计 100）。
+2. 其余四项 `weight` 按原比例放大，使 `Σ weight = 100`（例如缺 `fundflow`：27.78/22.22/22.22/16.67 → 31.25/25/25/18.75，保留 2 位小数并保证合计 100）。基线 100 是五项有效权重之和。
 3. `appendix.weights` 同步用调整后的权重，并在 `data_quality.notes` 记一条。
 4. **不要**因为缺因子就把这一行删掉——删了会让 `Σ contribution` 与 `score` 对不上，也让读者看不出哪一项是空的。
 
@@ -296,13 +315,13 @@ score = Σ ( normalized_i × weight_i ) − penalty
 - 所有键都必须出现。确实无数据时：字符串写 `null`、数组写 `[]`、对象按骨架给空值。
 - 数组元素结构必须与骨架中该数组的第 1 个元素完全一致。
 - 骨架里的示例值只用于示意**格式与单位**，不要照抄内容。
-- `metrics.rs_5 / rs_20 / rs_60` 是相对强度**净值比** `(1+板块收益)/(1+基准收益)`（1.0 = 与大盘同步），不是超额收益的百分点。
+- `metrics.rs_5 / rs_20 / rs_60` 是相对强度**净值比** `(1+板块收益)/(1+基准收益)`（1.0 = 与大盘同步），**只作展示**；`score_breakdown.rs.raw` 用 `score.rows[].rs` 合成分位（20 日 50% + 60 日 30% + 跑赢基准天数 20%），两者不要混用。
 - `metrics.max_streak_prev` 是**5 个交易日前**的连板高度（不是"上一个周期"），`max_streak_prev - max_streak` 才是「连板回落级数」。
 - `metrics.leader_chg_5d` 是板块内**龙头个股**的 5 日涨跌幅，不是板块的 5 日涨幅（后者是 `chg_5d`）。
 - `metrics.turnover_share_chg_20` 是份额相对 **20 个交易日**前的变化，与 `turnover_share_chg_5` 不是同一个窗口。
 - `rotation.inflow/outflow[].delta_pct` 是 5 日成交额份额变化，单位**百分点**（`4.2` 表示 +4.2pct），负数为流出。
-- `rotation.emerging[].score` 必须按 §6 六因子实算（无验证证据则 `narrative = 0`，触发 R1/R2/R3 照扣并在 `signal` 写明），覆盖全部「仅通过 1 条闸门」的板块并按分数降序，不得手填；超过 5 条时保留前 5 条，并在 `rotation.narrative` 列出其余板块名称与分数。
-- 数组长度：`mainlines` = `{{TOP_N}}` 为目标（1～5，闸门合格数不足时如实少写）；`score_breakdown` = 6（六个因子各一项）；`drivers` 2～4；`leaders` 3～5；`invalidation` 2～4；`watch` 2～3；`risks` 3～5；`scenarios` 恰好 3；`points` 3～4；`rotation` 各 3～5；`timeline` 4～6；`appendix.weights` = 6。
+- `rotation.emerging[].score` 必须按 §6 五项因子实算（`rs` 取 `score.rows[].rs` 合成分位；`narrative` 未评则写 `null`、不进算术，触发 R1/R2/R3 照扣并在 `signal` 写明），覆盖全部「仅通过 1 条闸门」的板块并按分数降序，不得手填；超过 5 条时保留前 5 条，并在 `rotation.narrative` 列出其余板块名称与分数。
+- 数组长度：`mainlines` = `{{TOP_N}}` 为目标（1～8，闸门合格数不足时如实少写）；`score_breakdown` = 6（六个因子各一项）；`drivers` 2～4；`leaders` 3～5；`invalidation` 2～4；`watch` 2～3；`risks` 3～5；`scenarios` 恰好 3；`points` 3～4；`rotation` 各 3～5；`timeline` 4～6；`appendix.weights` = 6。
 
 ```json
 {
@@ -330,6 +349,11 @@ score = Σ ( normalized_i × weight_i ) − penalty
   "data_quality": {
     "status": "ok",
     "coverage": 0.92,
+    "coverage_method": "count-v2",
+    "coverage_detail": [
+      { "group": "相对强度", "field": "板块 20 日收益", "state": "full", "evidence": "128/128 板块" },
+      { "group": "市场情绪", "field": "两融余额", "state": "degraded", "evidence": "截至 2026-10-29，滞后 1 个交易日（本期缓存缺失，沿用 2026-10-30 期）" }
+    ],
     "sources": [{
       "name": "东方财富板块行情",
       "category": "行情",
@@ -340,7 +364,7 @@ score = Σ ( normalized_i × weight_i ) − penalty
     }],
     "missing": [
       { "field": "两融余额", "reason": "源未更新，数据日滞后 4 个交易日（>2）", "fallback": "market_regime.leverage 整块写 null；叙事不使用杠杆维度" },
-      { "field": "板块 PE 250 日分位", "reason": "官网未提供历史分位", "fallback": "indices.pe_pct_250 全部写 null" }
+      { "field": "指数 PE 近 52 周分位", "reason": "iFinD MCP 本期未取到，且无 3 个交易日内可沿用的缓存", "fallback": "indices.pe_pct_250 全部写 null" }
     ],
     "notes": ["资金流为算法测算值，与真实成交存在偏差"]
   },
@@ -419,8 +443,8 @@ score = Σ ( normalized_i × weight_i ) − penalty
       "label": "相对强度",
       "raw": 1.213,
       "normalized": 92,
-      "weight": 25,
-      "contribution": 23.0,
+      "weight": 27.78,
+      "contribution": 25.56,
       "note": "归一化依据，一句话"
     }],
     "penalty": 12,
@@ -511,7 +535,7 @@ score = Σ ( normalized_i × weight_i ) − penalty
   },
   "appendix": {
     "method_summary": "一段话说明方法论",
-    "weights": [{ "key": "rs", "label": "相对强度", "weight": 25, "desc": "口径说明" }],
+    "weights": [{ "key": "rs", "label": "相对强度", "weight": 27.78, "desc": "口径说明" }],
     "stage_rules": [{ "stage": "ignition", "label": "启动期", "rule": "判定规则" }],
     "glossary": [{ "term": "RS", "def": "释义" }],
     "changelog": [{ "version": "1.6.0", "date": "2026-10-31", "note": "首次按 v1.6 生成" }]
@@ -521,21 +545,30 @@ score = Σ ( normalized_i × weight_i ) − penalty
 
 ### 9.2 枚举取值（只允许下列值，不得自造）
 
-| 字段 | 允许值 |
-|---|---|
-| `meta.data_mode` | `live` / `delayed` / `demo` |
-| `market_regime.phase` | `risk_on` / `risk_off` / `structural` / `choppy` |
-| `market_regime.leverage.scope` | `cn_all` / `hs` / `sse` / `szse` |
-| `market_regime.leverage.trend` | `deleveraging` / `stable` / `releveraging`（由 `chg_20d` 机械映射：≤ −3% / 其间 / ≥ +3%） |
-| `verdict.stance` | `offensive` / `balanced` / `defensive` |
-| `mainlines[].stage` | `ignition` / `expansion` / `acceleration` / `divergence` / `fade` |
-| `mainlines[].theme_type` | `industry` / `concept` / `style`（行业型 / 概念型 / 风格型；描述主线**本身**的类别，与 `drivers[].type` 的驱动来源不是一回事） |
-| `drivers[].type` | `policy` / `industry` / `earnings` / `event` / `liquidity` |
-| `leaders[].role` | `leader` / `core` / `follower` |
-| `risks[].level` | `high` / `medium` / `low` |
-| `rotation.timeline[].impact` | `positive` / `negative` / `neutral` |
-| `data_quality.status` | `ok` / `partial` / `degraded` |
-| `data_quality.sources[].reliability` | `high` / `medium` / `low` |
+下表由 `schema/ashare-mainline.schema.json` 生成，**以 schema 为准**。改 schema 后跑
+`python -m pipeline.fields_doc --write` 同步，`--check` 可校验是否漂移。
+
+<!-- ENUMS:BEGIN 由 python -m pipeline.fields_doc --write 生成，勿手改 -->
+
+| 字段 | 允许值 | 说明 |
+|---|---|---|
+| `meta.data_mode` | `live` / `delayed` / `demo` | `live` 为盘后实测，`delayed` 为延时源，`demo` 仅用于模板 |
+| `market_regime.phase` | `risk_on` / `risk_off` / `structural` / `choppy` / `null` | 由广度、量能、两融三者共同判定，不由单一指标决定 |
+| `market_regime.leverage.scope` | `cn_all` / `hs` / `sse` / `szse` / `null` | 口径一次性选定，同一期不得混算沪深北与单市 |
+| `market_regime.leverage.trend` | `deleveraging` / `stable` / `releveraging` / `null` | 由 `chg_20d` 机械映射：≤ −3% → deleveraging，≥ +3% → releveraging，其间为 stable |
+| `verdict.stance` | `offensive` / `balanced` / `defensive` | 仓位档位：offensive 七成以上、balanced 五到六成、defensive 三成以下 |
+| `mainlines[].stage` | `ignition` / `expansion` / `trend` / `acceleration` / `divergence` / `fade` | 六阶段。**`stage` 不允许 null**：判据不足的板块写 null 时改用 `rotation.emerging`，不得进 `mainlines` |
+| `mainlines[].theme_type` | `industry` / `concept` / `style` / `null` | 行业型 / 概念型 / 风格型。描述主线**本身**的类别，与 `drivers[].type` 的驱动来源不是一回事 |
+| `mainlines[].drivers[].type` | `policy` / `industry` / `earnings` / `event` / `liquidity` | 驱动来源。资金流用 `liquidity`，公司事件用 `event`，**不要自造 `fundflow` / `company` / `risk`** |
+| `mainlines[].leaders[].role` | `leader` / `core` / `follower` / `null` | leader 为板块龙头，core 为核心跟风，follower 为扩散标的 |
+| `mainlines[].score_breakdown[].key` | `rs` / `persistence` / `volume` / `breadth` / `fundflow` / `narrative` / `null` | 六因子键名，须与权重表一一对应 |
+| `rotation.timeline[].impact` | `positive` / `negative` / `neutral` / `null` | 对主线的影响方向，不是涨跌方向 |
+| `risks[].level` | `high` / `medium` / `low` | high 需给出对冲动作，medium 需给出观察条件，low 仅提示 |
+| `data_quality.status` | `ok` / `partial` / `degraded` / `null` | partial 需在 `notes` 写明缺什么、缺多久 |
+| `data_quality.sources[].reliability` | `high` / `medium` / `low` / `null` | 与 `data_quality.notes` 的取数交叉校验说明保持一致 |
+| `data_quality.coverage_detail[].state` | `full` / `degraded` / `missing` | full 为全量取到，degraded 为代理指标，missing 为未取到 |
+
+<!-- ENUMS:END -->
 
 ---
 
@@ -564,7 +597,7 @@ score = Σ ( normalized_i × weight_i ) − penalty
 
 11. **排版照骨架**：一个顶层键一行，对象内部写成一行内联。**不要每个字段单独占一行**——同样的内容，逐字段缩进会把体积膨胀约 40%，这是触发截断的首要原因。
 12. 体积预算：≤ 40000 字符。超了先压文字，再不行按 `score` 从低到高减少主线数量（最少 1 条），**不得删字段**。
-13. 单条 `detail` ≤ 120 字，`note` ≤ 40 字，`narrative` 各字段 ≤ 150 字。**先保证结构完整，再考虑文字丰满。**
+13. 单条 `detail` ≤ 120 字，`note` ≤ 40 字，`narrative` 各字段 ≤ 150 字（见 §10-G 的字符上限）。**先保证结构完整，再考虑文字丰满。**
 14. 接近输出上限时，按此顺序压缩：`detail` → `note` → `narrative` → 主线数量降低。**任何情况下不得删字段、不得中途停止、不得让 JSON 处于未闭合状态。**
 
 **E. 数值与空值**
@@ -577,7 +610,23 @@ score = Σ ( normalized_i × weight_i ) − penalty
 **F. 取不到数据时**
 
 19. 不要因为取不到数据就改成输出一段文字说明。仍要输出完整 JSON：把无法获取的指标写 `null`，在 `data_quality.missing` 写明原因与替代方案，把 `meta.data_mode` 设为 `delayed` 或 `demo`，`data_quality.status` 设为 `partial` 或 `degraded`，并在 `verdict.core_thesis` 里说明数据局限。
+
 20. 同一 `as_of` 发布修订版时，`appendix.changelog` 必须写清上一版哪项数据或口径错误、修正前后的关键数值（例：「早间版 P1 11/20 系口径错误，复算为 5/20」），不得只写「主线数由 3 改为 1」。
+
+**G. 读者可读性：分层与去重（硬约束）**
+
+21. **三层阅读**：L1 30 秒首屏（`verdict.headline` / `core_thesis` / `points` / `stance`）只给结论、仓位与最关键风险；L2 3 分钟正文（`market_regime.narrative` / 各主线 `narrative` / `rotation.narrative`）只解释「为什么」与「变了什么」；L3 明细（`drivers` / `leaders` / `invalidation` / `watch` / `risks` / `data_quality.notes`）供复核，不在 L1/L2 复述。
+22. **篇幅上限**（`pipeline.lint_prose` 会逐项校验，超限即失败）：
+    - `verdict.core_thesis` ≤ 420 字符；`verdict.points` ≤ 4 条，每条 `title` ≤ 60 字符、`detail` ≤ 110 字符；
+    - `market_regime.narrative` ≤ 600 字符；`rotation.narrative` ≤ 600 字符；
+    - `mainlines[].name` 用「板块名：一句话结论」，≤ 30 字符，不含分数与长串数字；
+    - `mainlines[].narrative` 四字段各 ≤ 320 字符（约 150 汉字）；
+    - `drivers[].title` ≤ 120、`detail` ≤ 200；`ladder.note` ≤ 200；`invalidation[].note` ≤ 60；`watch[].item` / `why` ≤ 80；
+    - `risks[].title` ≤ 80、`detail` ≤ 180、`trigger` / `mitigation` ≤ 120；`scenarios` 的 `name` ≤ 80、其余字段 ≤ 220；`playbook.rules` 每条 `if` / `then` ≤ 120。
+23. **同一硬数字最多出现 2 次**：小数或 ≥3 位整数（排除 4 位年份）在 `core_thesis` + `points` + `market_regime.narrative` + `mainlines[].narrative` + `rotation.narrative` 合计出现次数 ≤ 2。同一事实只写在最需要它的那一层，其他层用定性表述（如「资金仍在流出」）；完整数值放 `metrics` / `drivers` / 表格，不在正文复述。
+24. **导语写增量，不写清单**：01 不逐项抄指数卡片、涨跌家数 chips、两融四宫格；03 不逐项抄因子拆解、龙头表与证据明细；04 不复述流入/流出表格行。增量 = 对比前值、解释矛盾（如「价涨钱走」）、说明口径变化对结论的影响。
+25. **风险与操作只写一次**：风险写「风险 → 触发 → 动作」；`playbook` 只列可执行阈值与仓位档位，不再重复风险论证；`points` 不再重复 `risks` 与 `playbook` 的长句。
+26. 拿不准就删修饰与背景复述，不要删数字口径、失效条件与可验证证据。
 
 ---
 
@@ -585,25 +634,28 @@ score = Σ ( normalized_i × weight_i ) − penalty
 
 - [ ] `plain` 模式首字符是 `{`、末字符是 `}`；`fence` 模式首行是 ` ```json `、末行是 ` ``` `，中间只有一个 JSON（按 `{{OUTPUT_WRAP}}` 二选一，不要两种都做）
 - [ ] `{` 与 `}`、`[` 与 `]` 数量相等，无尾逗号、无注释、无 `...`
-- [ ] `score_breakdown` 恰好 6 项，`contribution = normalized × weight / 100`，`Σ contribution − penalty` 与 `score` 差 ≤ 0.5
-- [ ] `score_breakdown[].raw`（`rs` 那一行）与 `metrics.rs_20` 是同一个数
+- [ ] `score_breakdown` 恰好 6 项，`contribution = normalized × weight / 100`（`weight` 为 100 分制有效权重，五项加总 = 100），`Σ contribution − penalty` 与 `score` 差 ≤ 0.5
+- [ ] `score_breakdown[].raw`（`rs` 那一行）与 `score.rows[].rs` 合成分位是同一个数；`metrics.rs_20` 只是展示净值比，不得再填进 `raw`
 - [ ] `penalty` 只能取 0 / 6 / 8 / 12，`penalty_reason` 写明 R1/R2/R3 编号与实算
-- [ ] 每条主线通过 ≥2 条反脉冲检验，`pulse_check.detail` 写明依据；**`rules_passed` 是按 P1/P2/P3 阈值实算出来的条数，`passed === (rules_passed >= 2)`**，且 detail 里 ✗ 的个数与 `rules_passed` 自洽
+- [ ] 每条主线通过 ≥2 条反脉冲检验，`pulse_check.detail` 写明依据；**`rules_passed` 是按当期 `thresholds`（P2/P3）与固定 P1 实算出来的条数，`passed === (rules_passed >= 2)`**，且 detail 里 ✗ 的个数与 `rules_passed` 自洽
 - [ ] 只过 1 条闸门的主线，`stage_confidence` ≤ 0.5 且没有标 `acceleration`；阶段不可判定的主线不在榜上；只过 0 条的主线也不在榜上，除非它是 `fade` 存量豁免
 - [ ] 走了存量豁免的主线，三条同时成立：`stage` 是按 §4 判出的 `fade`、`stage_confidence` ≤ 0.6、`rotation.outflow` 里有同名条目
 - [ ] `stage` 是按 §4 的裁决顺序取到的第一个满足 ≥2 项的阶段，不是挑「最像的」；判据不足 2 项时不进榜，而不是猜一个阶段
 - [ ] `verdict.mainline_count` 与 `mainlines` 实际条数一致；`rank` 从 1 连续编号、按 `score` 降序
 - [ ] 每条 `drivers` 有 `date` 与 `source`；每条 `invalidation` 有可观测 `threshold`
-- [ ] 若某因子数据缺失，`score_breakdown` 仍是 6 行（缺失行 `normalized=0`），其余权重按比例放大且合计 100
+- [ ] 若某因子数据缺失，`score_breakdown` 仍是 6 行（缺失行 `normalized=0`），其余权重按比例放大且合计 90
 - [ ] 缺失字段是 `null` 且已在 `data_quality.missing` 说明
 - [ ] 同一报告内所有 `metrics` / `persistence` 来自同一面板与同一板块粒度；集群口径只在 `rotation` 出现且已注明
 - [ ] `appendix.weights[].desc` 与 `appendix.glossary` 的口径与 §6 一致（RS = 净值比，fundflow = 净额 ÷ 同期成交额）
 - [ ] P2 成分股覆盖率 ≥80%；未达标的板块 P2 记「无法判定」，且未据此下「唯一」结论
 - [ ] 阈值按原始精度比较；距阈值 <5% 的边界值已在 `notes` 标出并给出双口径结果
 - [ ] 通过 ≥2 条闸门但 `stage` 无法判定的板块不在 `mainlines`，且 `notes` 有闸门矩阵摘要
-- [ ] `rotation.emerging` 覆盖所有仅过 1 条闸门的板块，`score` 按六因子实算并按分数降序
+- [ ] `rotation.emerging` 覆盖所有仅过 1 条闸门的板块，`score` 按五项因子实算、`narrative` 未评写 `null`，并按分数降序
+- [ ] 正文篇幅与去重达标：`core_thesis` ≤420 字符、`points` ≤4 条、导语 ≤600 字符、主线 narrative 各字段 ≤320 字符；同一硬数字在正文 ≤2 次
 - [ ] `excluded` 与面板缺行一致，`effective_range.start` 是实际使用的首日
-- [ ] `coverage` 有可复算算式，`sources[].note` 与 `notes` 中的计数与面板实测一致
+- [ ] `coverage` 可由 `coverage_detail` 逐条复算（完整 + 0.5×降级 ÷ 条目总数），`coverage_method` 为 `count-v2` 且分母不含外资维度；`sources[].note` 与 `notes` 中的计数与面板实测一致
+- [ ] `narrative` 的 `weight = 0`、`contribution = 0`，且 `evidence` 等于 `drivers` 里 `verified` 的条数
+- [ ] `rotation.tie_break` 已写（未触发时 `applied: false` 并给出原因），`emerging[].narrative` 未评写 `null` 而非 0
 - [ ] 所有「唯一 / 只有 / 首次 / 全部」都有全样本穷举或范围限定
 - [ ] 结论未引用 `sources` 中不存在的数据（两融、北向等）
 - [ ] `market_regime.leverage` 的 `as_of` + `lag_trading_days` 与报告 `as_of` 自洽；`lag ≥ 1` 时已在 `missing` 写明原因；`trend` 与 `chg_20d` 的 ±3% 映射一致；`leverage` 为 `null` 时全文没有「两融 / 融资余额」字样
@@ -651,7 +703,7 @@ detail 压到 40 字，其余字段一个不少，整段一次写完；仍然只
 
 - 工具目录：`tools/ashare-mainline/`（下文命令均在该目录执行）
 - 环境要求：Python 3.11+、`requests`，可访问东方财富 / 腾讯 / 新浪公开行情接口
-- 一键全流程：`python -m pipeline.daily`
+- 一键全流程：`python -m pipeline.daily`（只生成成品页，不发布；发布加 `--publish`）
 - 只取数算分（推荐先跑）：`python -m pipeline.daily --until score`
 - 指定交易日：`python -m pipeline.daily --as-of YYYY-MM-DD`
 - 只打印将执行的命令：`python -m pipeline.daily --dry-run`
@@ -660,8 +712,8 @@ detail 压到 40 字，其余字段一个不少，整段一次写完；仍然只
 **推荐执行顺序**
 
 1. 运行 `python -m pipeline.daily --until score`，得到当日面板、P1/P2/P3 与六因子分数。
-2. 按 §4 与 §3 写文案与叙事分：主线文案在 `pipeline/build_v16.py` 的 `CONTENT`（按板块代码），叙事分写入 `pipeline/templates/narrative.json` 的当日条目。缺文案或缺叙事分时，组装会拒绝或按 0 分计算。
-3. 运行 `python -m pipeline.daily --as-of <同一交易日> --until report`，生成 `aml-<YYYYMMDD>-v16.json` 与 `report-<YYYY-MM-DD>.html`。
+2. 按 §4 与 §3 写文案与叙事分：主线文案在 `pipeline/content.py` 的 `CONTENT`（按板块代码），叙事分写入 `pipeline/templates/narrative.json` 的当日条目。缺文案或缺叙事分时，组装会拒绝或按 0 分计算。
+3. 运行 `python -m pipeline.daily --as-of <同一交易日> --until report`，生成 `aml-<YYYYMMDD>-v16.json` 与 `report-<YYYY-MM-DD>.html`；确认后加 `--publish` 同步到 `public/radar` 与 `dist/radar`。
 4. 把 JSON 导入「市场主线分析」页面（路由 `/mainline`，静态页源文件 `public/radar/index.html`）核对契约体检；页面报错时回到第 2 步修数据，不要改页面结论。
 
 **更新页面模板**

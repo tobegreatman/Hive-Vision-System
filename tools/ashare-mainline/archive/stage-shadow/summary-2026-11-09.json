@@ -1,0 +1,97 @@
+{
+ "schema_version": "stage-shadow-eval-v1",
+ "generated_at": "2026-11-10T12:13:23",
+ "as_of": "2026-11-09",
+ "days": 1,
+ "forward_ready_days": 0,
+ "forward_samples": 0,
+ "coverage": {
+  "gated": 2,
+  "gated_no_lu": 2,
+  "gated_has_lu": 0,
+  "current": 1,
+  "shadow": 2,
+  "shadow_stage_only": 1,
+  "current_no_lu": 1,
+  "shadow_no_lu": 2,
+  "current_has_lu": 0,
+  "shadow_has_lu": 0,
+  "current_rate": 0.5,
+  "shadow_rate": 1.0,
+  "current_rate_no_lu": 0.5,
+  "shadow_rate_no_lu": 1.0,
+  "current_rate_has_lu": null,
+  "shadow_rate_has_lu": null
+ },
+ "agreement": {
+  "both": 1,
+  "same": 1,
+  "shadow_fill": 1,
+  "current_only": 0,
+  "both_different": 0,
+  "neither": 0
+ },
+ "forward": {
+  "current": {
+   "expansion": {
+    "n": 1,
+    "ex5": null,
+    "ex20": null,
+    "win20": null,
+    "mdd20": null
+   }
+  },
+  "shadow": {
+   "expansion": {
+    "n": 1,
+    "ex5": null,
+    "ex20": null,
+    "win20": null,
+    "mdd20": null
+   },
+   "crowded_pending": {
+    "n": 1,
+    "ex5": null,
+    "ex20": null,
+    "win20": null,
+    "mdd20": null
+   }
+  }
+ },
+ "risk_separation": {
+  "current": {
+   "risk_on_n": 0,
+   "risk_on_ex20": null,
+   "risk_off_n": 0,
+   "risk_off_ex20": null,
+   "spread_ex20": null
+  },
+  "shadow": {
+   "risk_on_n": 0,
+   "risk_on_ex20": null,
+   "risk_off_n": 0,
+   "risk_off_ex20": null,
+   "spread_ex20": null
+  }
+ },
+ "regimes": {
+  "unknown": 1
+ },
+ "days_detail": [
+  {
+   "as_of": "2026-11-09",
+   "regime": "unknown",
+   "limit_up": 54,
+   "gated": 2,
+   "current_labeled": 1,
+   "shadow_labeled": 2
+  }
+ ],
+ "notes": [
+  "forward_samples=0 表示归档日还没有未来 5/20 日数据，属于正常现象。",
+  "覆盖率只统计 gates_known≥2 的板块；无涨停组是机构型板块的代理样本。",
+  "shadow 含 crowded_pending；shadow_stage_only 是只算六阶段的口径。",
+  "regime 用归档涨停家数滚动 20 日三分位；不足 10 天记 unknown。",
+  "影子规则与线上规则同阈值，只在结构性零处补替代判据，current_only 应为 0。"
+ ]
+}

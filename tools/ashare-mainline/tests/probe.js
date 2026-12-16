@@ -90,10 +90,12 @@
   ok('样例反脉冲条数一致',
      S.mainlines.every(m => calcPulse(m).filter(x => x.ok === true).length === m.persistence.pulse_check.rules_passed),
      S.mainlines.map(m => calcPulse(m).filter(x => x.ok === true).length).join(','));
-  ok('样例 rs 的 raw 等于 metrics.rs_20',
+  ok('样例 rs 的 raw 符合当期口径（合成分位或旧版净值比）',
      S.mainlines.every(m => {
        const row = m.score_breakdown.filter(b => b.key === 'rs')[0];
-       return row && Math.abs(row.raw - m.metrics.rs_20) < 1e-6;
+       if(!row) return false;
+       return Math.abs(row.raw - row.normalized) <= 0.011
+              || Math.abs(row.raw - m.metrics.rs_20) < 1e-6;
      }));
 
   /* ---- 6. 契约体检：脏数据必须被抓住 ---- */
@@ -145,7 +147,16 @@
       score_breakdown: [{ key: 'rs', raw: 0.2, normalized: 80, weight: 25, contribution: 20 }]
     }]
   });
-  ok('rs raw 与 metrics.rs_20 不一致被标出', (auditReport(badRs).of['r'] || []).some(f => f.text.indexOf('metrics.rs_20') >= 0));
+  ok('rs raw 与合成分位、旧口径净值比都对不上被标出', (auditReport(badRs).of['r'] || []).some(f => f.text.indexOf('metrics.rs_20') >= 0));
+
+  /* v1.10.0（P1）：raw 是合成分位，metrics.rs_20 只是净值比展示值，二者不等不应误报。 */
+  const newRs = ML({
+    id: 'n', name: 'RS 新口径',
+    metrics: { rs_20: 1.0895 },
+    score_breakdown: [{ key: 'rs', raw: 78.28, normalized: 78.28, weight: 27.78, contribution: 21.75 }]
+  });
+  ok('rs 合成分位与净值比并存不误报',
+     !(auditReport(newRs).of['n'] || []).some(f => f.text.indexOf('rs 的 raw') >= 0));
 
   const amb = ML({
     id: 's', name: '双重命中',
