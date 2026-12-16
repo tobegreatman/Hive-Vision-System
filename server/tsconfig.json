@@ -16,5 +16,8 @@
     "forceConsistentCasingInFileNames": true,
     "noEmit": true
   },
-  "include": ["src/**/*.ts"]
+  "include": ["src/**/*.ts"],
+  // 测试文件由 vitest（根配置）单独转译，不参与服务端的 tsc 类型检查：
+  // vitest 的类型只装在仓库根，服务端 tsc 解析不到，会误报
+  "exclude": ["src/**/*.test.ts", "src/**/*.spec.ts"]
 }

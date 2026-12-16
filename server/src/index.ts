@@ -2,6 +2,7 @@ import { serve } from '@hono/node-server'
 
 import { app } from './app.js'
 import { serverEnv } from './env.js'
+import { marketService } from './services/market.service.js'
 
 /** 绑定端口失败后的重试次数与间隔：覆盖 tsx watch 连续重启时旧进程尚未释放端口的窗口。 */
 const MAX_BIND_ATTEMPTS = 24
@@ -65,6 +66,16 @@ async function bind(attempt = 1): Promise<NodeServer> {
 }
 
 const server = await bind()
+
+/**
+ * 启动即预热首帧。
+ *
+ * 冷启动要拉一次代码清单（60 页，令牌桶限速下约 5s）再拉 12 批行情，
+ * 合计 8–9 秒。不预热的话，重启后第一个访问者要干等这么久；
+ * 预热之后这段时间被挪到进程启动阶段，用户无感。
+ * `ready()` 内部有并发去重，预热与首个请求撞车也只扫一轮。
+ */
+void marketService.ready()
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {

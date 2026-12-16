@@ -5,7 +5,7 @@ import type { ZodTypeAny, z } from 'zod'
 type ParseResult<S extends ZodTypeAny> =
   { success: true; data: z.output<S> } | { success: false; response: Response }
 
-function badRequest(c: Context, code: string, message: string, details?: unknown): Response {
+export function badRequest(c: Context, code: string, message: string, details?: unknown): Response {
   const body: ApiError = {
     error: { code, message, ...(details === undefined ? {} : { details }) },
   }

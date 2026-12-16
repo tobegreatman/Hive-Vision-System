@@ -10,6 +10,8 @@ export const PRICE_LIMIT_PCT: Record<MarketBoard, number> = {
   star: 20,
   bse: 30,
   index: Number.POSITIVE_INFINITY,
+  // 自定义板块是聚合视图，成员节点始终携带原生板块；这里只为类型完整性保留
+  custom: 10,
 }
 
 export type MarketTrend = 'up' | 'down' | 'flat'
